@@ -50,6 +50,7 @@ interface OrderStatus {
 
 const route = useRoute();
 const router = useRouter();
+const checkoutForm = ref<HTMLFormElement | null>(null);
 const cart = ref<CheckoutCartItem[]>([]);
 const recipient = ref("");
 const phone = ref("");
@@ -244,6 +245,7 @@ async function uploadLocalArtwork(localArtworkId: string, itemName: string) {
 
 async function requestShippingQuote() {
   if (quotingShipping.value) return;
+  if (!checkoutForm.value?.reportValidity()) return;
   quotingShipping.value = true;
   error.value = "";
   shippingQuote.value = null;
@@ -348,16 +350,16 @@ onMounted(initialize);
           </div>
           <button class="store-primary-button" type="button" @click="checkOrder(String(route.query.order ?? ''))">Actualizar estado</button>
         </div>
-        <form v-else-if="cart.length" class="customer-checkout-form" @submit.prevent="submitCheckout">
+        <form v-else-if="cart.length" ref="checkoutForm" class="customer-checkout-form" @submit.prevent="submitCheckout">
           <h2>Datos de envío</h2>
-          <label><span>Nombre de quien recibe</span><input v-model="recipient" autocomplete="name" required minlength="2" maxlength="160"></label>
-          <label><span>Teléfono</span><input v-model="phone" type="tel" autocomplete="tel" required minlength="7" maxlength="30"></label>
-          <label><span>Dirección</span><input v-model="addressLine1" autocomplete="address-line1" required minlength="3" maxlength="191"></label>
-          <label><span>Interior, colonia o referencias (opcional)</span><input v-model="addressLine2" autocomplete="address-line2" maxlength="191"></label>
+          <label><span>Nombre de quien recibe</span><input v-model.trim="recipient" autocomplete="name" required minlength="2" maxlength="160"></label>
+          <label><span>Teléfono</span><input v-model.trim="phone" type="tel" autocomplete="tel" required minlength="7" maxlength="30"></label>
+          <label><span>Dirección</span><input v-model.trim="addressLine1" autocomplete="address-line1" required minlength="3" maxlength="191"></label>
+          <label><span>Interior, colonia o referencias (opcional)</span><input v-model.trim="addressLine2" autocomplete="address-line2" maxlength="191"></label>
           <div class="customer-checkout-fields">
-            <label><span>Ciudad</span><input v-model="city" autocomplete="address-level2" required minlength="2" maxlength="120"></label>
-            <label><span>Estado</span><input v-model="state" autocomplete="address-level1" required minlength="2" maxlength="120"></label>
-            <label><span>Código postal</span><input v-model="postalCode" autocomplete="postal-code" required inputmode="numeric" pattern="[0-9]{5}" minlength="5" maxlength="5"></label>
+            <label><span>Ciudad</span><input v-model.trim="city" autocomplete="address-level2" required minlength="2" maxlength="120"></label>
+            <label><span>Estado</span><input v-model.trim="state" autocomplete="address-level1" required minlength="2" maxlength="120"></label>
+            <label><span>Código postal</span><input v-model.trim="postalCode" autocomplete="postal-code" required inputmode="numeric" pattern="[0-9]{5}" minlength="5" maxlength="5"></label>
           </div>
           <button class="store-primary-button customer-shipping-quote-button" type="button" :disabled="quotingShipping || busy" @click="requestShippingQuote">
             {{ quotingShipping ? "Consultando UPS…" : "Cotizar envío con UPS" }}

@@ -5,11 +5,6 @@ import { z } from "zod";
 
 dotenv.config({ path: resolve(dirname(fileURLToPath(import.meta.url)), "../../../.env") });
 
-const optionalConfigText = (maxLength: number) => z.preprocess(
-  (value) => typeof value === "string" && !value.trim() ? undefined : value,
-  z.string().trim().min(1).max(maxLength).optional(),
-);
-
 const configSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   API_PORT: z.coerce.number().int().positive().default(4099),
@@ -26,25 +21,6 @@ const configSchema = z.object({
     (value) => typeof value === "string" && !value.trim() ? undefined : value,
     z.string().trim().min(1).optional(),
   ),
-  UPS_CLIENT_ID: z.string().optional(),
-  UPS_CLIENT_SECRET: z.string().optional(),
-  UPS_ACCOUNT_NUMBER: z.string().optional(),
-  UPS_API_BASE_URL: z.string().url().default("https://onlinetools.ups.com"),
-  UPS_SHIP_FROM_POSTAL_CODE: z.preprocess(
-    (value) => typeof value === "string" && !value.trim() ? undefined : value,
-    z.string().regex(/^\d{5}$/).optional(),
-  ),
-  UPS_SHIP_FROM_COUNTRY_CODE: z.string().length(2).default("MX"),
-  UPS_SHIP_FROM_NAME: optionalConfigText(160),
-  UPS_SHIP_FROM_PHONE: optionalConfigText(30),
-  UPS_SHIP_FROM_ADDRESS_LINE1: optionalConfigText(191),
-  UPS_SHIP_FROM_ADDRESS_LINE2: optionalConfigText(191),
-  UPS_SHIP_FROM_CITY: optionalConfigText(120),
-  UPS_SHIP_FROM_STATE: optionalConfigText(120),
-  UPS_PACKAGE_LENGTH_CM: z.coerce.number().positive().max(999).default(30),
-  UPS_PACKAGE_WIDTH_CM: z.coerce.number().positive().max(999).default(20),
-  UPS_PACKAGE_HEIGHT_CM: z.coerce.number().positive().max(999).default(5),
-  UPS_PACKAGE_WEIGHT_KG: z.coerce.number().positive().max(999).default(0.5),
 });
 
 const parsed = configSchema.safeParse(process.env);

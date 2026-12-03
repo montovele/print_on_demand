@@ -132,6 +132,10 @@ function upsTrackingUrl(trackingNumber: string) {
   return `https://www.ups.com/track?tracknum=${encodeURIComponent(trackingNumber)}`;
 }
 
+function getOrderOptions(options?: Record<string, string>) {
+  return Object.entries(options ?? {});
+}
+
 onMounted(load);
 watch(() => route.query.orderId, () => {
   void focusLinkedOrder();
@@ -199,20 +203,36 @@ watch(() => route.query.orderId, () => {
               </section>
               <section><h3>Productos e impresión</h3>
                 <article v-for="item in order.items" :key="item.id" class="order-print-item">
-                  <div v-if="item.artworkSides?.front || item.artworkSides?.back" class="order-print-art-sides">
-                    <div v-if="item.artworkSides.front"><span>Frente</span><ArtworkImage :src="item.artworkSides.front" :alt="`Arte frontal de ${item.productName}`" /></div>
-                    <div v-if="item.artworkSides.back"><span>Parte trasera</span><ArtworkImage :src="item.artworkSides.back" :alt="`Arte trasero de ${item.productName}`" /></div>
+                  <div v-if="item.artworkSides?.front || item.artworkSides?.back || item.designConfig?.design || (item.artworkUrl && item.designConfig?.side)" class="order-print-art-sides">
+                    <div v-for="side in (['front', 'back'] as const)" :key="side">
+                      <span>{{ side === "front" ? "Frente" : "Parte trasera" }}</span>
+                      <ArtworkImage
+                        v-if="item.artworkSides?.[side]"
+                        :src="item.artworkSides[side]!"
+                        :alt="`Arte ${side === 'front' ? 'frontal' : 'trasero'} de ${item.productName}`"
+                        failure-label="Archivo de arte no disponible"
+                      />
+                      <ArtworkImage
+                        v-else-if="!item.artworkSides?.front && !item.artworkSides?.back && item.artworkUrl && (item.designConfig?.side ? item.designConfig.side === side : side === 'front')"
+                        :src="item.artworkUrl"
+                        :alt="`Arte ${side === 'front' ? 'frontal' : 'trasero'} de ${item.productName}`"
+                        failure-label="Archivo de arte no disponible"
+                      />
+                      <div v-else class="order-print-art-empty"><span>◇</span><small>Sin imagen asignada</small></div>
+                    </div>
                   </div>
                   <div v-else class="order-print-art">
                     <ArtworkImage v-if="item.artworkUrl" :src="item.artworkUrl" :alt="`Arte de impresión de ${item.productName}`" />
-                    <div v-else class="order-print-art-empty">Sin imagen adjunta</div>
+                    <div v-else class="order-print-art-empty"><span>◇</span><small>Sin imagen adjunta</small></div>
                   </div>
                   <div class="order-print-info">
                     <strong>{{ item.productName }}<span v-if="item.variantName"> · {{ item.variantName }}</span></strong>
-                    <p class="order-print-pricing">{{ item.quantity }} unidades · Venta {{ formatCurrency(item.unitSalePrice, order.currency) }} c/u · Costo interno {{ formatCurrency(item.unitProviderCost ?? 0, order.currency) }} c/u</p>
+                    <p class="order-print-pricing">{{ item.quantity }} unidades · Venta {{ formatCurrency(item.unitSalePrice, order.currency) }} c/u · Subtotal {{ formatCurrency(item.unitSalePrice * item.quantity, order.currency) }}<span v-if="item.unitProviderCost !== null"> · Costo interno {{ formatCurrency(item.unitProviderCost, order.currency) }} c/u</span></p>
                     <div v-if="item.designConfig" class="order-print-specs">
                       <span v-if="item.designConfig.side">Lado: {{ item.designConfig.side === "front" ? "frente" : "reverso" }}</span>
-                      <span v-if="item.designConfig.color || item.designConfig.options?.Color" class="order-print-color"><i :style="{ backgroundColor: item.designConfig.color || item.designConfig.options?.Color }"></i> Color base: {{ item.designConfig.color || item.designConfig.options?.Color }}</span>
+                      <span v-if="item.designConfig.color" class="order-print-color"><i :style="{ backgroundColor: item.designConfig.color }"></i> Color base: {{ item.designConfig.color }}</span>
+                      <span v-for="[label, value] in getOrderOptions(item.designConfig.options)" :key="label" class="order-print-color"><i v-if="label.toLowerCase().includes('color')" :style="{ backgroundColor: value }"></i>{{ label }}: {{ value }}</span>
+                      <span v-if="item.designConfig.design?.textColor || item.designConfig.textColor" class="order-print-color"><i :style="{ backgroundColor: item.designConfig.design?.textColor || item.designConfig.textColor }"></i> Color del texto: {{ item.designConfig.design?.textColor || item.designConfig.textColor }}</span>
                       <span v-if="item.designConfig.scale">Escala: {{ item.designConfig.scale }}%</span>
                       <span v-if="item.designConfig.x !== undefined && item.designConfig.y !== undefined">Posición: {{ item.designConfig.x }}% horizontal · {{ item.designConfig.y }}% vertical</span>
                       <span v-if="item.designConfig.rotation !== undefined">Rotación: {{ item.designConfig.rotation }}°</span>

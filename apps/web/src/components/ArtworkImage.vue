@@ -2,20 +2,22 @@
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import api from "../services/api";
 
-const props = defineProps<{ src: string; alt: string }>();
+const props = defineProps<{ src: string; alt: string; failureLabel?: string }>();
 const imageUrl = ref("");
+const imageFailed = ref(false);
 let currentObjectUrl = "";
 
 async function loadImage(source: string) {
   if (currentObjectUrl) URL.revokeObjectURL(currentObjectUrl);
   imageUrl.value = "";
+  imageFailed.value = false;
   currentObjectUrl = "";
   try {
     const { data } = await api.get<Blob>(source, { responseType: "blob" });
     currentObjectUrl = URL.createObjectURL(data);
     imageUrl.value = currentObjectUrl;
   } catch {
-    imageUrl.value = "";
+    imageFailed.value = true;
   }
 }
 
@@ -28,5 +30,5 @@ onBeforeUnmount(() => {
 
 <template>
   <img v-if="imageUrl" :src="imageUrl" :alt="alt" class="artwork-image" loading="lazy" />
-  <span v-else class="artwork-image-placeholder" aria-hidden="true">◇</span>
+  <span v-else class="artwork-image-placeholder" :role="imageFailed ? 'status' : undefined">{{ imageFailed ? props.failureLabel ?? "◇" : "◇" }}</span>
 </template>

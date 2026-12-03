@@ -19,6 +19,11 @@ export interface CustomerDesignerOptions {
   transform: boolean;
 }
 
+export interface ProductColorOption {
+  name: string;
+  value: string;
+}
+
 export interface Product {
   id: string;
   name: string;
@@ -34,6 +39,8 @@ export interface Product {
     textColor: string;
     textColorOptions?: string[];
     customerDesignerOptions?: Partial<CustomerDesignerOptions>;
+    productColorOptions?: ProductColorOption[];
+    productColorCatalog?: ProductColorOption[];
     defaultProductColor?: string;
     scale: number;
     x: number;
@@ -50,6 +57,8 @@ export interface Product {
   manufacturingNotes: string | null;
   artworkUrl: string | null;
   artworkAsset?: { id: string } | null;
+  productImageAssetId: string | null;
+  productImageUrl: string | null;
   baseCost: number;
   salePrice: number;
   currency: string;

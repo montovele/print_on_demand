@@ -8,6 +8,7 @@ const auth = useAuthStore();
 const router = useRouter();
 const email = ref("");
 const password = ref("");
+const showPassword = ref(false);
 const busy = ref(false);
 const error = ref("");
 async function submit() {
@@ -49,14 +50,32 @@ async function submit() {
           <label class="field">
             <span>Correo electrónico</span><input v-model="email" type="email" autocomplete="email" required placeholder="tu@correo.com" />
           </label>
-          <label class="field">
-            <span>Contraseña</span><input v-model="password" type="password" autocomplete="current-password" required minlength="8" placeholder="Mínimo 8 caracteres" />
-          </label>
+          <div class="field">
+            <label for="auth-password">Contraseña</label>
+            <span class="auth-password-control">
+              <input id="auth-password" v-model="password" :type="showPassword ? 'text' : 'password'" autocomplete="current-password" required minlength="8" placeholder="Mínimo 8 caracteres" />
+              <button
+                class="auth-password-toggle"
+                type="button"
+                aria-controls="auth-password"
+                :aria-label="showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'"
+                :aria-pressed="showPassword"
+                :title="showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'"
+                @click="showPassword = !showPassword"
+              >
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="M2.5 12s3.2-6 9.5-6 9.5 6 9.5 6-3.2 6-9.5 6-9.5-6-9.5-6Z" />
+                  <circle cx="12" cy="12" r="2.5" />
+                  <path v-if="showPassword" d="m4 4 16 16" />
+                </svg>
+              </button>
+            </span>
+          </div>
           <button class="button button-primary auth-submit" :disabled="busy">
             {{ busy ? "Un momento..." : "Iniciar sesión" }} <span>→</span>
           </button>
         </form>
-        <p class="auth-legal">Al continuar, aceptas nuestros términos de servicio y política de privacidad.</p>
+        <p class="auth-legal">Al continuar, aceptas nuestros <RouterLink to="/store/terminos">términos de servicio</RouterLink> y el <RouterLink to="/store/privacidad">aviso de privacidad</RouterLink>.</p>
         <p class="auth-customer-link">¿Buscas tu cuenta de cliente? <RouterLink to="/store/access">Accede a la tienda</RouterLink></p>
       </div>
     </div>

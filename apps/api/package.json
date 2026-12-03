@@ -12,7 +12,9 @@
     "test": "vitest run",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
-    "db:seed": "tsx prisma/seed.ts"
+    "db:seed": "tsx prisma/seed.ts",
+    "db:seed:storefront": "tsx prisma/seed-storefront-shirt.ts",
+    "db:seed:storefront-feedback": "tsx prisma/seed-storefront-feedback.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.19.0",

@@ -33,6 +33,18 @@ describe("API edge behavior", () => {
     expect(response.body.error.code).toBe("UNAUTHENTICATED");
   });
 
+  it("requires authentication before reading UPS settings", async () => {
+    const response = await request(app).get("/api/v1/providers/ups/configuration");
+    expect(response.status).toBe(401);
+    expect(response.body.error.code).toBe("UNAUTHENTICATED");
+  });
+
+  it("requires authentication before changing UPS settings", async () => {
+    const response = await request(app).put("/api/v1/providers/ups/configuration").send({});
+    expect(response.status).toBe(401);
+    expect(response.body.error.code).toBe("UNAUTHENTICATED");
+  });
+
   it("requires authentication before buying an UPS label", async () => {
     const response = await request(app).post("/api/v1/production/jobs/example/ups-label").send({});
     expect(response.status).toBe(401);
@@ -67,6 +79,44 @@ describe("API edge behavior", () => {
     const response = await request(app).get("/api/v1/storefront/settings");
     expect(response.status).toBe(404);
     expect(response.body.error.code).toBe("ROUTE_NOT_FOUND");
+  });
+
+  it("rejects feedback requests for unknown sticker products", async () => {
+    const response = await request(app).get("/api/v1/storefront/stickers/unknown-sticker/feedback");
+    expect(response.status).toBe(404);
+    expect(response.body.error.code).toBe("STICKER_NOT_FOUND");
+  });
+
+  it("validates public sticker review submissions", async () => {
+    const response = await request(app)
+      .post("/api/v1/storefront/stickers/stickers-fantasy-glitter/reviews")
+      .send({ authorName: "A", rating: 6, title: "", body: "" });
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe("VALIDATION_ERROR");
+  });
+
+  it("validates public sticker question submissions", async () => {
+    const response = await request(app)
+      .post("/api/v1/storefront/stickers/stickers-fantasy-glitter/questions")
+      .send({ authorName: "", question: "?" });
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe("VALIDATION_ERROR");
+  });
+
+  it("validates public product review submissions", async () => {
+    const response = await request(app)
+      .post("/api/v1/storefront/products/not-a-published-product/reviews")
+      .send({ authorName: "A", rating: 6, title: "", body: "" });
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe("VALIDATION_ERROR");
+  });
+
+  it("validates public product question submissions", async () => {
+    const response = await request(app)
+      .post("/api/v1/storefront/products/not-a-published-product/questions")
+      .send({ authorName: "", question: "?" });
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe("VALIDATION_ERROR");
   });
 
   it("does not expose the legacy payments checkout route", async () => {

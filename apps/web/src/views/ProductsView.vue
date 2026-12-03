@@ -7,7 +7,7 @@ import api, { getErrorMessage } from "../services/api";
 import type { Product } from "../types";
 import { stickerCatalog } from "../data/stickerCatalog";
 import { stickerSpecifications } from "../data/stickerSpecifications";
-import { getCustomerProductTemplate } from "../data/customerProducts";
+import { customerProductTemplates, getCustomerProductTemplate } from "../data/customerProducts";
 import { formatCurrency } from "../utils/money";
 
 const products = ref<Product[]>([]);
@@ -18,11 +18,14 @@ const showForm = ref(false);
 const importingStickers = ref(false);
 const publishingProducts = ref(false);
 const publishingProductId = ref("");
+const uploadingImageProductId = ref("");
+const imageInput = ref<HTMLInputElement | null>(null);
+let selectedImageProductId = "";
 const publicationSummary = ref<{ published: number; skipped: Array<{ name: string; reason: string }> } | null>(null);
 const editingStickerPrices = ref("");
 const expandedStickerDetails = ref("");
 const stickerVariantPrices = ref<NonNullable<Product["variants"]>>([]);
-const emptyForm = () => ({ name: "", description: "", baseCost: 0, salePrice: 0, currency: "MXN", productionMethod: "", productionMinutes: null as number | null, manufacturingNotes: "" });
+const emptyForm = () => ({ name: "", description: "", productType: "custom", baseCost: 0, salePrice: 0, currency: "MXN", productionMethod: "", productionMinutes: null as number | null, manufacturingNotes: "" });
 const form = ref(emptyForm());
 const desiredMargin = ref(40);
 const suggesting = ref(false);
@@ -115,6 +118,24 @@ async function createProduct() {
   }
 }
 
+async function updateProductType(product: Product, event: Event) {
+  const select = event.target as HTMLSelectElement;
+  const productType = select.value;
+  if (productType === product.productType) return;
+
+  saving.value = true;
+  error.value = "";
+  try {
+    const { data } = await api.patch<Product>(`/products/${product.id}`, { productType });
+    products.value = products.value.map((item) => item.id === product.id ? data : item);
+  } catch (reason) {
+    select.value = product.productType;
+    error.value = getErrorMessage(reason);
+  } finally {
+    saving.value = false;
+  }
+}
+
 async function importStickerCatalog() {
   importingStickers.value = true;
   error.value = "";
@@ -154,6 +175,80 @@ async function saveStickerPrices(product: Product) {
       })),
     });
     editingStickerPrices.value = "";
+    await load();
+  } catch (reason) {
+    error.value = getErrorMessage(reason);
+  } finally {
+    saving.value = false;
+  }
+}
+
+function openProductImagePicker(product: Product) {
+  if (getStickerDetails(product) || uploadingImageProductId.value) return;
+  selectedImageProductId = product.id;
+  if (imageInput.value) {
+    imageInput.value.value = "";
+    imageInput.value.click();
+  }
+}
+
+async function uploadProductImage(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  const productId = selectedImageProductId;
+  selectedImageProductId = "";
+  input.value = "";
+  if (!file || !productId) return;
+  if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+    error.value = "La imagen debe ser PNG, JPG o WebP.";
+    return;
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    error.value = "La imagen debe pesar hasta 5 MB.";
+    return;
+  }
+
+  uploadingImageProductId.value = productId;
+  error.value = "";
+  let uploadedImageId = "";
+  const previousImageId = products.value.find((product) => product.id === productId)?.productImageAssetId;
+  try {
+    const { data: uploaded } = await api.put<{ id: string }>("/designer/artwork", file, {
+      headers: { "Content-Type": file.type },
+    });
+    uploadedImageId = uploaded.id;
+    await api.patch(`/products/${productId}`, { productImageAssetId: uploaded.id });
+    uploadedImageId = "";
+    await load();
+    if (previousImageId) {
+      try {
+        await api.delete(`/designer/assets/${previousImageId}`);
+      } catch (cleanupReason) {
+        error.value = `La imagen se actualizó, pero no se pudo eliminar la anterior: ${getErrorMessage(cleanupReason)}`;
+      }
+    }
+  } catch (reason) {
+    const message = getErrorMessage(reason);
+    if (uploadedImageId) {
+      try {
+        await api.delete(`/designer/assets/${uploadedImageId}`);
+      } catch (cleanupReason) {
+        error.value = `${message} No se pudo limpiar la imagen que quedó sin asignar: ${getErrorMessage(cleanupReason)}`;
+        return;
+      }
+    }
+    error.value = message;
+  } finally {
+    uploadingImageProductId.value = "";
+  }
+}
+
+async function restoreDefaultProductImage(product: Product) {
+  if (!product.productImageAssetId || getStickerDetails(product) || saving.value) return;
+  saving.value = true;
+  error.value = "";
+  try {
+    await api.patch(`/products/${product.id}`, { productImageAssetId: null });
     await load();
   } catch (reason) {
     error.value = getErrorMessage(reason);
@@ -219,7 +314,7 @@ onMounted(load);
 
 <template>
   <PageHeader title="Mis productos" description="Administra los productos de tu tienda.">
-    <RouterLink class="button button-secondary" to="/designer">✳ Diseñar producto</RouterLink>
+    <RouterLink class="button button-secondary" to="/designer">✳ Configurar diseñador</RouterLink>
     <button class="button button-secondary" :disabled="importingStickers" @click="importStickerCatalog">{{ importingStickers ? "Sincronizando..." : "Sincronizar catálogo de stickers · $20–$100" }}</button>
     <button class="button button-secondary" :disabled="publishingProducts || Boolean(publishingProductId) || eligibleToPublishCount === 0" @click="publishAllEligibleProducts">
       {{ publishingProducts ? "Publicando..." : `Publicar productos elegibles (${eligibleToPublishCount})` }}
@@ -238,6 +333,7 @@ onMounted(load);
     <form class="product-form" @submit.prevent="createProduct">
       <label class="field"><span>Nombre</span><input v-model="form.name" required minlength="2" maxlength="191" placeholder="Ej. Camiseta gráfica" /></label>
       <label class="field"><span>Descripción</span><textarea v-model="form.description" rows="2" placeholder="Describe el producto"></textarea></label>
+      <label class="field"><span>Plantilla de personalización</span><select v-model="form.productType"><option value="custom">Solo catálogo</option><option v-for="template in customerProductTemplates" :key="template.templateId" :value="template.templateId">{{ template.name }}</option></select></label>
       <div class="field-row">
         <label class="field"><span>Método de fabricación</span><input v-model="form.productionMethod" maxlength="100" placeholder="DTG, sublimación, bordado..." /></label>
         <label class="field"><span>Tiempo estimado (minutos)</span><input v-model.number="form.productionMinutes" type="number" min="1" max="100000" /></label>
@@ -260,16 +356,46 @@ onMounted(load);
       <div><h2>Catálogo de productos</h2><p>{{ products.length }} productos en tu espacio</p></div>
       <span class="table-count">{{ products.length }} total</span>
     </div>
+    <input
+      ref="imageInput"
+      class="visually-hidden"
+      type="file"
+      accept="image/png,image/jpeg,image/webp"
+      @change="uploadProductImage"
+    />
     <div v-if="loading" class="loading-state">Cargando productos...</div>
     <div v-else-if="products.length" class="table-wrap">
       <table class="product-catalog-table"><thead><tr><th>Producto</th><th>Costo base</th><th>Precio venta</th><th>Margen estimado</th><th>Estado</th><th class="product-actions-header">Acciones</th></tr></thead>
         <tbody><template v-for="product in products" :key="product.id"><tr>
-          <td><div class="product-cell"><span class="product-thumb"><img v-if="getStickerDetails(product)" :src="getStickerDetails(product)?.image" :alt="getStickerDetails(product)?.name" /><ArtworkImage v-else-if="product.artworkUrl" :src="product.artworkUrl" :alt="`Diseño de ${product.name}`" /><span v-else>◇</span></span><span><strong>{{ product.name }}</strong><small>{{ getStickerDetails(product)?.category || (product.fulfillmentMode === "printful" ? "Printful" : product.productionMethod || "Fabricación propia") }}</small><small>{{ product.variants?.length ? `${product.variants.length} variantes` : "Sin variantes" }}</small><small v-if="getPublicationSkipReason(product)" class="product-description">{{ getPublicationSkipReason(product) }}</small><small v-if="getStickerDetails(product)" class="product-description">{{ getStickerDetails(product)?.description }}</small></span></div></td>
+          <td><div class="product-cell"><span class="product-thumb"><img v-if="getStickerDetails(product)" :src="getStickerDetails(product)?.image" :alt="getStickerDetails(product)?.name" /><ArtworkImage v-else-if="product.productImageUrl" :src="product.productImageUrl" :alt="`Imagen de ${product.name}`" /><ArtworkImage v-else-if="product.artworkUrl" :src="product.artworkUrl" :alt="`Diseño de ${product.name}`" /><span v-else>◇</span></span><span><strong>{{ product.name }}</strong><small>{{ getStickerDetails(product)?.category || (product.fulfillmentMode === "printful" ? "Printful" : product.productionMethod || "Fabricación propia") }}</small><small>{{ product.variants?.length ? `${product.variants.length} variantes` : "Sin variantes" }}</small><small v-if="getPublicationSkipReason(product)" class="product-description">{{ getPublicationSkipReason(product) }}</small><small v-if="getStickerDetails(product)" class="product-description">{{ getStickerDetails(product)?.description }}</small></span></div></td>
           <td>{{ formatCurrency(product.baseCost, product.currency) }}</td><td class="strong-cell">{{ formatCurrency(product.salePrice, product.currency) }}</td>
           <td><span :class="product.salePrice - product.baseCost >= 0 ? 'positive-value' : 'negative-value'">{{ formatCurrency(product.salePrice - product.baseCost, product.currency) }}</span></td>
           <td><StatusBadge :status="product.status" /></td>
           <td class="product-actions">
             <div class="product-action-group">
+              <label v-if="!getStickerDetails(product)" class="field product-template-field">
+                <span>Plantilla de personalización</span>
+                <select :value="product.productType" :disabled="saving" @change="updateProductType(product, $event)">
+                  <option value="custom">Solo catálogo</option>
+                  <option v-for="template in customerProductTemplates" :key="template.templateId" :value="template.templateId">{{ template.name }}</option>
+                </select>
+              </label>
+              <button
+                v-if="!getStickerDetails(product)"
+                class="button button-secondary"
+                type="button"
+                :disabled="saving || Boolean(uploadingImageProductId)"
+                @click="openProductImagePicker(product)"
+              >
+                {{ uploadingImageProductId === product.id ? "Subiendo imagen..." : product.productImageAssetId ? "Cambiar imagen real" : "Agregar imagen real" }}
+              </button>
+              <button
+                v-if="!getStickerDetails(product) && product.productImageAssetId"
+                class="button button-secondary"
+                type="button"
+                :disabled="saving || Boolean(uploadingImageProductId)"
+                @click="restoreDefaultProductImage(product)"
+              >Restablecer imagen predeterminada</button>
               <span class="product-publication-status" :class="{ 'is-published': product.status === 'published' && isPurchasableFromStore(product), 'is-catalog-only': product.status === 'published' && !isPurchasableFromStore(product), 'is-ready': product.status !== 'published' && !getPublicationSkipReason(product), 'is-incomplete': Boolean(getPublicationSkipReason(product)) }">
                 <i aria-hidden="true"></i>{{ getPublicationLabel(product) }}
               </span>
@@ -287,7 +413,13 @@ onMounted(load);
               <button v-if="getStickerDetails(product)" class="button button-secondary" @click="expandedStickerDetails = expandedStickerDetails === product.id ? '' : product.id">
                 {{ expandedStickerDetails === product.id ? "Cerrar detalles" : "Ver ficha del producto" }}
               </button>
-              <RouterLink v-if="product.fulfillmentMode === 'in_house'" class="button button-secondary" :to="`/designer/${product.id}`">Diseño y variantes</RouterLink>
+              <RouterLink
+                v-if="product.fulfillmentMode === 'in_house' && getCustomerProductTemplate(product.productType)"
+                class="button button-secondary"
+                :to="`/designer/${product.id}`"
+              >
+                Opciones del cliente
+              </RouterLink>
               <button v-if="product.providerCode === 'pegapega'" class="button button-secondary" @click="editingStickerPrices === product.id ? editingStickerPrices = '' : editStickerPrices(product)">
                 {{ editingStickerPrices === product.id ? "Cerrar precios" : "Configurar precios" }}
               </button>

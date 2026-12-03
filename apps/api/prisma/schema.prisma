@@ -144,6 +144,8 @@ model Tenant {
   shipments        Shipment[]
   sessions         AuthSession[]
   supportTickets   SupportTicket[]
+  storefrontReviews   StorefrontReview[]
+  storefrontQuestions StorefrontQuestion[]
   shippingFlatRate Decimal               @default(0) @db.Decimal(12, 2)
   createdAt        DateTime              @default(now())
   updatedAt        DateTime              @updatedAt
@@ -193,12 +195,14 @@ model Product {
   manufacturingNotes   String?                      @db.Text
   designConfig         Json?
   artworkAssetId       String?                      @unique
+  productImageAssetId  String?                      @unique
   baseCost             Decimal                      @default(0) @db.Decimal(12, 2)
   salePrice            Decimal                      @default(0) @db.Decimal(12, 2)
   currency             String                       @default("MXN") @db.Char(3)
   tenant               Tenant                       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   variants             ProductVariant[]
   artworkAsset         ProductArtworkAsset?         @relation(fields: [artworkAssetId], references: [id], onDelete: SetNull)
+  productImageAsset    ProductArtworkAsset?         @relation("ProductDisplayImage", fields: [productImageAssetId], references: [id], onDelete: SetNull)
   materialRequirements ProductMaterialRequirement[]
   productionJobs       ProductionJob[]
   orderItems           OrderItem[]
@@ -210,17 +214,18 @@ model Product {
 }
 
 model ProductArtworkAsset {
-  id               String     @id @db.Char(36)
-  tenantId         String
-  uploadedByUserId String?
-  storageKey       String     @unique @db.VarChar(100)
-  mimeType         String     @db.VarChar(40)
-  fileSize         Int        @db.UnsignedInt
-  tenant           Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  uploadedBy       User?      @relation("ArtworkUploader", fields: [uploadedByUserId], references: [id], onDelete: SetNull)
-  product          Product?
-  orderItem        OrderItem?
-  createdAt        DateTime   @default(now())
+  id                  String     @id @db.Char(36)
+  tenantId            String
+  uploadedByUserId    String?
+  storageKey          String     @unique @db.VarChar(100)
+  mimeType            String     @db.VarChar(40)
+  fileSize            Int        @db.UnsignedInt
+  tenant              Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  uploadedBy          User?      @relation("ArtworkUploader", fields: [uploadedByUserId], references: [id], onDelete: SetNull)
+  product             Product?
+  displayImageProduct Product?   @relation("ProductDisplayImage")
+  orderItem           OrderItem?
+  createdAt           DateTime   @default(now())
 
   @@index([tenantId, createdAt])
   @@index([uploadedByUserId])
@@ -242,6 +247,32 @@ model ProductVariant {
   updatedAt         DateTime @updatedAt
 
   @@index([productId])
+}
+
+model StorefrontReview {
+  id                String   @id @default(cuid())
+  tenantId          String
+  productExternalId String   @db.VarChar(191)
+  authorName        String   @db.VarChar(80)
+  title             String   @db.VarChar(120)
+  rating            Int      @db.UnsignedInt
+  body              String   @db.Text
+  tenant            Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdAt         DateTime @default(now())
+
+  @@index([tenantId, productExternalId, createdAt])
+}
+
+model StorefrontQuestion {
+  id                String   @id @default(cuid())
+  tenantId          String
+  productExternalId String   @db.VarChar(191)
+  authorName        String   @db.VarChar(80)
+  question          String   @db.Text
+  tenant            Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdAt         DateTime @default(now())
+
+  @@index([tenantId, productExternalId, createdAt])
 }
 
 model Order {
@@ -358,6 +389,27 @@ model ProviderAccount {
 
   @@unique([tenantId, providerCode])
   @@index([tenantId])
+}
+
+model UpsConfiguration {
+  id                     String   @id @db.VarChar(32)
+  encryptedClientId      String?  @db.Text
+  encryptedClientSecret  String?  @db.Text
+  encryptedAccountNumber String?  @db.Text
+  apiBaseUrl             String?  @db.VarChar(500)
+  shipFromName           String?  @db.VarChar(160)
+  shipFromPhone          String?  @db.VarChar(30)
+  shipFromAddressLine1   String?  @db.VarChar(191)
+  shipFromAddressLine2   String?  @db.VarChar(191)
+  shipFromCity           String?  @db.VarChar(120)
+  shipFromState          String?  @db.VarChar(120)
+  shipFromPostalCode     String?  @db.VarChar(5)
+  shipFromCountryCode    String?  @db.Char(2)
+  packageLengthCm        Float?
+  packageWidthCm         Float?
+  packageHeightCm        Float?
+  packageWeightKg        Float?
+  updatedAt              DateTime @updatedAt
 }
 
 model Machine {

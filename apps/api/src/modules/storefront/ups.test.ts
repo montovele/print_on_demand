@@ -1,5 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { aggregateUpsTracking, getUpsConfigurationStatus, readTrackingResult, readUpsShipmentResponse } from "./ups.js";
+
+vi.mock("../../database.js", () => ({
+  prisma: {
+    upsConfiguration: {
+      findUnique: vi.fn().mockResolvedValue(null),
+    },
+  },
+}));
 
 describe("UPS response handling", () => {
   it("extracts tracking numbers and downloadable GIF labels", () => {
@@ -74,8 +82,8 @@ describe("UPS response handling", () => {
     });
   });
 
-  it("reports readiness without returning credentials", () => {
-    const status = getUpsConfigurationStatus();
+  it("reports readiness without returning credentials", async () => {
+    const status = await getUpsConfigurationStatus();
     expect(status).toHaveProperty("quoteReady");
     expect(status).toHaveProperty("labelReady");
     expect(status).toHaveProperty("missingLabelConfiguration");

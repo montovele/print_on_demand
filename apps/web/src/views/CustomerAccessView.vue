@@ -94,7 +94,7 @@ async function logout() {
       </div>
       <div class="access-showcase" aria-label="Ejemplo de productos personalizados">
         <div class="access-showcase-sun"></div>
-        <div class="access-showcase-shirt"><span>YOUR<br />DESIGN</span></div>
+        <div class="access-showcase-shirt"><span>TU<br />DISEÑO</span></div>
         <div class="access-showcase-mug"><span>printly</span></div>
         <div class="access-showcase-caption"><span>DISEÑADO POR TI</span><strong>Ideas que se vuelven tuyas.</strong></div>
       </div>
@@ -134,7 +134,7 @@ async function logout() {
         </form>
         <div class="customer-access-note"><span>♧</span><p>Tu cuenta te ayuda a mantener tus datos y diseños en un mismo lugar.</p></div>
       </template>
-      <p class="customer-access-legal">Al continuar, aceptas los términos de servicio y la política de privacidad de la tienda.</p>
+      <p class="customer-access-legal">Al continuar, aceptas los <RouterLink to="/store/terminos">términos de servicio</RouterLink> y el <RouterLink to="/store/privacidad">aviso de privacidad</RouterLink> de la tienda.</p>
       <p class="customer-access-admin-link">¿Administras esta tienda? <RouterLink to="/admin">Accede al panel administrativo</RouterLink></p>
     </section>
   </main>

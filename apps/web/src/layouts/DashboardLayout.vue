@@ -43,7 +43,7 @@ async function logout() {
         <RouterLink to="/dashboard" exact-active-class="active" title="Resumen" aria-label="Resumen"><span class="nav-icon">⌂</span> Resumen</RouterLink>
         <RouterLink to="/catalog" active-class="active" title="Catálogo" aria-label="Catálogo"><span class="nav-icon">▦</span> Catálogo</RouterLink>
         <RouterLink to="/products" active-class="active" title="Mis productos" aria-label="Mis productos"><span class="nav-icon">◇</span> Mis productos</RouterLink>
-        <RouterLink to="/designer" active-class="active" title="Diseñador" aria-label="Diseñador"><span class="nav-icon">✳</span> Diseñador</RouterLink>
+        <RouterLink to="/designer" active-class="active" title="Opciones del cliente" aria-label="Opciones del cliente"><span class="nav-icon">✳</span> Opciones del cliente</RouterLink>
         <RouterLink to="/orders" active-class="active" title="Pedidos" aria-label="Pedidos"><span class="nav-icon">▤</span> Pedidos</RouterLink>
         <RouterLink v-if="isAdmin" to="/support" active-class="active" title="Atención al cliente" aria-label="Atención al cliente"><span class="nav-icon">✦</span> Atención al cliente</RouterLink>
         <RouterLink to="/production" active-class="active" title="Producción" aria-label="Producción"><span class="nav-icon">⚙</span> Producción</RouterLink>

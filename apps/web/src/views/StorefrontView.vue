@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
-import { RouterLink } from "vue-router";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { RouterLink, useRoute } from "vue-router";
+import ArtworkImage from "../components/ArtworkImage.vue";
+import StorefrontProductFeedback from "../components/StorefrontProductFeedback.vue";
 import { stickerCatalog, stickerCategories } from "../data/stickerCatalog";
 import { stickerSpecifications } from "../data/stickerSpecifications";
-import { getCustomerProductTemplate } from "../data/customerProducts";
+import { getCustomerProductTemplate, isCustomerApparelProduct } from "../data/customerProducts";
 import api, { getErrorMessage } from "../services/api";
 import { saveCustomerArtwork } from "../services/customerArtwork";
 import { addOrIncrementCartItem, fingerprintArtwork, type StorefrontCartItem } from "../services/storefrontCart";
@@ -27,6 +29,7 @@ interface PublishedDesignerProduct {
   productId: string;
   name: string;
   productType: string;
+  productImageUrl: string | null;
   variants: Array<PublishedStickerVariant & { size: string | null; color: string | null }>;
 }
 
@@ -35,6 +38,7 @@ interface PublishedCatalogProduct {
   name: string;
   description: string | null;
   productType: string;
+  productImageUrl: string | null;
   startingPrice: number | null;
 }
 
@@ -54,7 +58,14 @@ interface ArtworkPointerInteraction {
 
 const selectedCategory = ref("Todos");
 const search = ref("");
+const route = useRoute();
+const isLabelsView = computed(() => route.name === "storefront-labels");
+const isApparelView = computed(() => route.name === "storefront-apparel");
+const isOtherProductsView = computed(() => route.name === "storefront-other-products");
+const isHowItWorksView = computed(() => route.name === "storefront" && route.hash === "#como-funciona");
+const isStoreLandingView = computed(() => route.name === "storefront" && !isHowItWorksView.value);
 const selectedProduct = ref<(typeof stickerCatalog)[number] | null>(null);
+const selectedSort = ref("featured");
 const publishedStickers = ref<Record<string, PublishedSticker>>({});
 const publishedDesignerProducts = ref<PublishedDesignerProduct[]>([]);
 const publishedCatalogProducts = ref<PublishedCatalogProduct[]>([]);
@@ -73,6 +84,7 @@ let artworkDragDepth = 0;
 let artworkCaptureTimer: number | null = null;
 const uploadingArtwork = ref(false);
 const selectedOptions = ref<Record<string, string>>({});
+const feedbackProduct = ref<{ id: string; name: string; category: string } | null>(null);
 const selectedSticker = computed(() => selectedProduct.value ? publishedStickers.value[selectedProduct.value.id] : undefined);
 const selectedVariant = computed(() => selectedSticker.value?.variants.find((variant) => variant.id === selectedVariantId.value));
 const selectedQuantityTotal = computed(() => selectedVariant.value?.salePrice);
@@ -131,35 +143,103 @@ const customizableProducts = computed(() => publishedDesignerProducts.value.flat
     id: published.productId,
     templateId: published.productType,
     name: published.name,
+    productImageUrl: published.productImageUrl,
     variants: published.variants.map((variant) => variant.name),
   }];
 }));
+const visibleCustomizableProducts = computed(() => customizableProducts.value.filter((product) =>
+  isApparelView.value
+    ? isCustomerApparelProduct(product)
+    : isOtherProductsView.value
+      ? !isCustomerApparelProduct(product)
+      : true,
+).filter((product) => isApparelView.value || `${product.name} ${product.category}`.toLowerCase().includes(search.value.trim().toLowerCase())));
+const visibleCustomizableProductSections = computed(() => {
+  const sections = new Map<string, typeof visibleCustomizableProducts.value>();
+  for (const product of visibleCustomizableProducts.value) {
+    const section = sections.get(product.category) ?? [];
+    section.push(product);
+    sections.set(product.category, section);
+  }
+  return [...sections].map(([category, products]) => ({ category, products }));
+});
+const firstShirtProductId = computed(() => customizableProducts.value.find((product) => product.templateId === "tshirt")?.id);
 const visiblePublishedCatalogProducts = computed(() => publishedCatalogProducts.value.filter((product) =>
-  `${product.name} ${product.productType} ${product.description ?? ""}`.toLowerCase().includes(search.value.trim().toLowerCase()),
+  `${product.name} ${product.productType} ${product.description ?? ""}`.toLowerCase().includes(search.value.trim().toLowerCase())
+  && (!isLabelsView.value || getPublishedCatalogCategory(product) === "Etiquetas")
+  && (!isOtherProductsView.value || (
+    getPublishedCatalogCategory(product) !== "Etiquetas"
+    && !isPublishedApparelProduct(product)
+  )),
 ));
 const publishedCatalogSections = computed(() => {
   const sections = new Map<string, PublishedCatalogProduct[]>();
-  const categoryByType: Record<string, string> = {
-    "phone-case": "Accesorios",
-    "label-sheet": "Etiquetas",
-    "label-roll": "Etiquetas",
-    custom: "Otros",
-    "custom-item": "Otros",
-  };
   for (const product of visiblePublishedCatalogProducts.value) {
-    const category = getCustomerProductTemplate(product.productType)?.category
-      ?? categoryByType[product.productType]
-      ?? "Otros productos";
+    const category = getPublishedCatalogCategory(product);
     const section = sections.get(category) ?? [];
     section.push(product);
     sections.set(category, section);
   }
   return [...sections].map(([category, products]) => ({ category, products }));
 });
-const visibleProducts = computed(() => stickerCatalog.filter((product) =>
-  (selectedCategory.value === "Todos" || product.category === selectedCategory.value)
-  && `${product.name} ${product.category} ${product.description}`.toLowerCase().includes(search.value.trim().toLowerCase()),
-));
+const visibleProducts = computed(() => {
+  const products = stickerCatalog.filter((product) =>
+    (selectedCategory.value === "Todos" || product.category === selectedCategory.value)
+    && `${product.name} ${product.category} ${product.description}`.toLowerCase().includes(search.value.trim().toLowerCase()),
+  );
+  if (selectedSort.value === "name-asc") {
+    return products.sort((first, second) => first.name.localeCompare(second.name, "es"));
+  }
+  if (selectedSort.value === "name-desc") {
+    return products.sort((first, second) => second.name.localeCompare(first.name, "es"));
+  }
+  return products;
+});
+const visibleStickerProductSections = computed(() => {
+  const sections = new Map<string, typeof visibleProducts.value>();
+  for (const product of visibleProducts.value) {
+    const section = sections.get(product.category) ?? [];
+    section.push(product);
+    sections.set(product.category, section);
+  }
+  const groupedSections = [...sections];
+  let startIndex = 0;
+  return groupedSections.map(([category, products]) => {
+    const section = {
+      category,
+      products,
+      startIndex,
+    };
+    startIndex += products.length;
+    return section;
+  });
+});
+const displayedStickerProductSections = computed(() => {
+  if (selectedSort.value !== "featured" || !isStoreLandingView.value) {
+    return visibleProducts.value.length
+      ? [{ category: "", products: visibleProducts.value, startIndex: 0 }]
+      : [];
+  }
+  return visibleStickerProductSections.value;
+});
+
+function getPublishedCatalogCategory(product: PublishedCatalogProduct) {
+  const categoryByType: Record<string, string> = {
+    "phone-case": "Accesorios",
+    "label-sheet": "Etiquetas",
+    "label-roll": "Etiquetas",
+    custom: "Otros productos",
+    "custom-item": "Otros productos",
+  };
+  return getCustomerProductTemplate(product.productType)?.category
+    ?? categoryByType[product.productType]
+    ?? "Otros productos";
+}
+
+function isPublishedApparelProduct(product: PublishedCatalogProduct) {
+  const template = getCustomerProductTemplate(product.productType);
+  return template ? isCustomerApparelProduct(template) : false;
+}
 
 function clearArtworkPreview() {
   if (artworkCaptureTimer !== null) {
@@ -180,6 +260,18 @@ function clearArtworkPreview() {
 function closeStickerDetail() {
   clearArtworkPreview();
   selectedProduct.value = null;
+}
+
+function openProductFeedback(product: (typeof visibleCustomizableProducts.value)[number]) {
+  feedbackProduct.value = {
+    id: product.id,
+    name: getPublishedDesignerProduct(product.id)?.name ?? product.name,
+    category: product.category,
+  };
+}
+
+function closeProductFeedback() {
+  feedbackProduct.value = null;
 }
 
 async function openStickerProduct(product: (typeof stickerCatalog)[number]) {
@@ -374,6 +466,26 @@ function getDesignerAvailabilityLabel(productId: string) {
   return getPublishedDesignerProduct(productId)?.variants.length ? "Personaliza y compra" : "Próximamente";
 }
 
+function scrollToShirtAnchor(hash = route.hash) {
+  if (hash !== "#camisas" || !firstShirtProductId.value) return;
+  window.requestAnimationFrame(() => {
+    document.getElementById("camisas")?.scrollIntoView({
+      block: "start",
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+    });
+  });
+}
+
+watch(() => route.hash, (hash) => {
+  if (hash === "#como-funciona") closeStickerDetail();
+  if (hash === "#camisas") scrollToShirtAnchor(hash);
+});
+watch(() => route.name, () => {
+  selectedCategory.value = "Todos";
+  search.value = "";
+});
+watch(firstShirtProductId, () => scrollToShirtAnchor());
+
 async function addStickerToCart() {
   if (catalogLoading.value || catalogError.value || !selectedProduct.value || !selectedSticker.value || !selectedVariant.value || !artworkFile.value || uploadingArtwork.value) return;
   uploadingArtwork.value = true;
@@ -424,6 +536,7 @@ function refreshCatalogWhenFocused() {
 onMounted(() => {
   void loadPublishedStickers();
   window.addEventListener("focus", refreshCatalogWhenFocused);
+  scrollToShirtAnchor(window.location.hash);
 });
 onUnmounted(() => {
   window.removeEventListener("focus", refreshCatalogWhenFocused);
@@ -433,62 +546,193 @@ onUnmounted(() => {
 
 <template>
   <main>
-    <section class="store-hero">
-      <div class="store-hero-copy">
-        <span class="store-kicker"><i></i> STICKERS PARA CADA IDEA</span>
-        <h1>Tu diseño,<br />en <em>cada superficie.</em></h1>
-        <p>Explora acabados especiales, viniles para exterior y stickers personalizados para tu marca, tus espacios y tus objetos.</p>
-        <a class="store-primary-button store-hero-button" href="#productos">Explora los stickers <span>→</span></a>
-        <div class="store-hero-proof"><span>✳</span> Catálogo de referencia de Pegapega.mx</div>
-      </div>
-      <div class="store-hero-art store-sticker-hero-art" aria-label="Muestras ilustrativas de acabados de stickers">
-        <div class="store-hero-sun"></div>
-        <div class="hero-sticker hero-sticker-holo"><span>HOLA<br />MUNDO</span></div>
-        <div class="hero-sticker hero-sticker-metal"><span>BRILLA</span></div>
-        <div class="hero-sticker hero-sticker-transfer"><span>✳</span></div>
-        <div class="store-hero-sparkle sparkle-one">✳</div><div class="store-hero-sparkle sparkle-two">✳</div>
-        <span class="store-art-caption">VINIL · ACABADOS · DISEÑO</span>
-      </div>
-      <div class="store-hero-index">01 — 03</div>
+    <section v-if="isStoreLandingView" class="store-collection-hero" aria-labelledby="store-collection-title">
+      <span class="store-kicker">LA COLECCIÓN PRINTLY</span>
+      <h1 id="store-collection-title">Todos los productos</h1>
+      <p>Encuentra el formato ideal para tu idea. Explora etiquetas, prendas y objetos para personalizar.</p>
     </section>
 
-    <section id="como-funciona" class="store-how-section">
-      <div><span class="store-kicker">ENCUENTRA EL ACABADO</span><h2>Un sticker para cada superficie.</h2></div>
-      <div class="store-how-steps">
-        <article><span>01</span><div><strong>Elige el efecto</strong><p>Mate, transparente, metálico, reflejante o con relieve.</p></div></article>
-        <article><span>02</span><div><strong>Revisa las opciones</strong><p>Consulta materiales, cortes, tintas y cantidades publicadas.</p></div></article>
-        <article><span>03</span><div><strong>Continúa con el proveedor</strong><p>Confirma precio, especificaciones y disponibilidad en su ficha.</p></div></article>
-      </div>
+    <section v-if="isStoreLandingView" class="store-collection-categories" aria-label="Explorar categorías">
+      <RouterLink class="store-collection-category" to="/store/etiquetas">
+        <span class="store-collection-category-icon" aria-hidden="true">✳</span>
+        <span><strong>Etiquetas</strong><small>Formas y acabados para destacar</small></span>
+        <b aria-hidden="true">↗</b>
+      </RouterLink>
+      <RouterLink class="store-collection-category" to="/store/camisas">
+        <span class="store-collection-category-icon" aria-hidden="true">◇</span>
+        <span><strong>Camisas y ropa</strong><small>Prendas para personalizar</small></span>
+        <b aria-hidden="true">↗</b>
+      </RouterLink>
+      <RouterLink class="store-collection-category" to="/store/otros">
+        <span class="store-collection-category-icon" aria-hidden="true">▧</span>
+        <span><strong>Accesorios y hogar</strong><small>Objetos para todos los días</small></span>
+        <b aria-hidden="true">↗</b>
+      </RouterLink>
     </section>
 
-    <section id="productos" class="store-products-section">
+    <section v-if="isHowItWorksView" id="como-funciona" class="how-it-works-page" aria-labelledby="how-page-title">
+      <section class="how-hero">
+        <div class="how-hero-copy">
+          <span class="store-kicker">TU IDEA, PASO A PASO</span>
+          <h1 id="how-page-title">De idea a producto.<br /><em>A tu manera.</em></h1>
+          <p>Encuentra algo que te guste, dale tu toque y revisa cada opción antes de decidir. Crear algo propio puede ser sencillo.</p>
+          <div class="how-hero-actions">
+            <RouterLink class="how-button how-button-primary" to="/store#productos">Explorar productos <span aria-hidden="true">↗</span></RouterLink>
+            <RouterLink class="how-text-link" to="/store#personaliza">Ir al diseñador <span aria-hidden="true">→</span></RouterLink>
+          </div>
+          <div class="how-hero-note"><span aria-hidden="true">✳</span> Explora opciones y elige a tu ritmo.</div>
+        </div>
+        <div class="how-hero-art" aria-hidden="true">
+          <div class="how-art-orbit"></div>
+          <div class="how-art-sticker"><span>IDEAS</span><strong>QUE<br />PEGAN</strong><i>✳</i></div>
+          <div class="how-art-preview">
+            <div class="how-art-preview-head"><span>VISTA PREVIA</span><b>● ● ●</b></div>
+            <div class="how-art-canvas">
+              <div class="how-art-shirt"><span>tu<br />marca</span></div>
+              <div class="how-art-tag"><b>hecho</b><span>para ti</span></div>
+            </div>
+            <div class="how-art-preview-foot"><span>Una idea, muchas posibilidades</span><b>↗</b></div>
+          </div>
+          <span class="how-art-caption">DISEÑA · REVISA · ELIGE</span>
+        </div>
+      </section>
+
+      <section class="how-promise-strip" aria-label="Qué encontrarás en Printly">
+        <article><span aria-hidden="true">✳</span><div><strong>Explora primero</strong><p>Conoce productos, materiales y acabados.</p></div></article>
+        <article><span aria-hidden="true">◉</span><div><strong>Personaliza a tu manera</strong><p>Usa las herramientas disponibles para cada producto.</p></div></article>
+        <article><span aria-hidden="true">↗</span><div><strong>Decide con información</strong><p>Consulta las variantes y precios publicados.</p></div></article>
+      </section>
+
+      <section class="how-process-section">
+        <div class="how-section-heading">
+          <span class="store-kicker">EL PROCESO</span>
+          <h2>Cuatro pasos para darle forma.</h2>
+          <p>Empieza por lo que quieres crear. El catálogo te muestra qué opciones están disponibles para cada producto.</p>
+        </div>
+        <div class="how-process-grid">
+          <article>
+            <span class="how-step-number">01</span><span class="how-step-icon" aria-hidden="true">⌕</span>
+            <h3>Elige qué crear</h3>
+            <p>Explora etiquetas, camisas y otros productos para encontrar el formato que va con tu idea.</p>
+            <RouterLink to="/store#productos">Ver categorías <b aria-hidden="true">↗</b></RouterLink>
+          </article>
+          <article>
+            <span class="how-step-number">02</span><span class="how-step-icon" aria-hidden="true">✎</span>
+            <h3>Dale tu toque</h3>
+            <p>En los productos compatibles, carga tu diseño y ajústalo con las herramientas del diseñador.</p>
+            <RouterLink to="/store#personaliza">Abrir el diseñador <b aria-hidden="true">↗</b></RouterLink>
+          </article>
+          <article>
+            <span class="how-step-number">03</span><span class="how-step-icon" aria-hidden="true">◇</span>
+            <h3>Revisa los detalles</h3>
+            <p>Consulta las opciones, variantes y precios publicados antes de elegir.</p>
+            <RouterLink to="/store/etiquetas">Ver etiquetas <b aria-hidden="true">↗</b></RouterLink>
+          </article>
+          <article>
+            <span class="how-step-number">04</span><span class="how-step-icon" aria-hidden="true">＋</span>
+            <h3>Continúa con tu pedido</h3>
+            <p>Si hay una variante disponible para compra, agrégala a tu bolsa y revisa el resumen.</p>
+            <RouterLink to="/store#productos">Ir al catálogo <b aria-hidden="true">↗</b></RouterLink>
+          </article>
+        </div>
+      </section>
+
+      <section class="how-categories-section">
+        <div class="how-section-heading how-categories-heading">
+          <div><span class="store-kicker">ENCUENTRA TU FORMATO</span><h2>¿Qué te gustaría personalizar?</h2></div>
+          <p>Recorre las categorías y descubre los productos disponibles.</p>
+        </div>
+        <div class="how-category-grid">
+          <article class="how-category-card how-category-labels">
+            <div class="how-category-visual"><img src="/images/stickers/metalicos.png" alt="Ejemplo de etiquetas metálicas" loading="lazy" /></div>
+            <div class="how-category-copy"><span>01 / STICKERS</span><h3>Etiquetas para destacar</h3><p>Explora formas, materiales y acabados para tu proyecto.</p><RouterLink to="/store/etiquetas">Ver etiquetas <b aria-hidden="true">↗</b></RouterLink></div>
+          </article>
+          <article class="how-category-card">
+            <div class="how-category-visual"><img src="/images/home/person-shirt.jpg" alt="Persona usando una camiseta blanca" loading="lazy" /><a class="how-photo-credit" href="https://www.pexels.com/photo/woman-wearing-a-white-crew-neck-t-shirt-and-denim-pants-8217313/" target="_blank" rel="noopener noreferrer">MART PRODUCTION · PEXELS ↗</a></div>
+            <div class="how-category-copy"><span>02 / PRENDAS</span><h3>Camisas con tu estilo</h3><p>Conoce las prendas personalizables del catálogo.</p><RouterLink to="/store/camisas">Ver camisas <b aria-hidden="true">↗</b></RouterLink></div>
+          </article>
+          <article class="how-category-card">
+            <div class="how-category-visual"><img src="/images/home/person-mug.jpg" alt="Persona sosteniendo una taza blanca" loading="lazy" /><a class="how-photo-credit" href="https://www.pexels.com/photo/a-woman-holding-a-mug-8546866/" target="_blank" rel="noopener noreferrer">KABOOMPICS · PEXELS ↗</a></div>
+            <div class="how-category-copy"><span>03 / OBJETOS</span><h3>Detalles para todos los días</h3><p>Explora tazas, accesorios y otros productos.</p><RouterLink to="/store/otros">Ver otros productos <b aria-hidden="true">↗</b></RouterLink></div>
+          </article>
+        </div>
+      </section>
+
+      <section class="how-faq-section">
+        <div class="how-section-heading"><span class="store-kicker">ANTES DE EMPEZAR</span><h2>Algunas respuestas útiles.</h2></div>
+        <div class="how-faq-list">
+          <details><summary>¿Necesito tener un diseño listo?</summary><p>No necesariamente. En el diseñador puedes cargar tu arte y, según el producto, usar las herramientas disponibles para prepararlo.</p></details>
+          <details><summary>¿Cómo sé qué productos puedo comprar?</summary><p>Revisa la ficha de cada producto: las opciones con variantes y precios publicados indican lo que está disponible para compra.</p></details>
+          <details><summary>¿Dónde puedo leer opiniones?</summary><p>En los productos con reseñas, abre la sección de opiniones y preguntas para conocer comentarios o compartir el tuyo.</p></details>
+        </div>
+      </section>
+
+      <section class="how-final-cta">
+        <div><span class="store-kicker">CUANDO TÚ QUIERAS</span><h2>¿Listo para empezar con una idea?</h2><p>Explora el catálogo o abre el diseñador para ver las opciones disponibles.</p></div>
+        <div class="how-hero-actions"><RouterLink class="how-button how-button-light" to="/store#productos">Explorar productos <span aria-hidden="true">↗</span></RouterLink><RouterLink class="how-final-link" to="/store#personaliza">Ir al diseñador <span aria-hidden="true">→</span></RouterLink></div>
+      </section>
+    </section>
+
+    <section v-if="isOtherProductsView" class="other-products-banner other-products-banner--tote" aria-labelledby="other-products-banner-title">
+      <div class="other-products-banner-inner">
+        <div>
+          <span class="other-products-banner-kicker">OBJETOS CON TU ESTILO</span>
+          <h1 id="other-products-banner-title">Pequeños detalles, grandes ideas.</h1>
+          <p>Encuentra un nuevo favorito entre tazas, termos, hogar y accesorios.</p>
+        </div>
+        <a class="other-products-banner-link" href="#personaliza">Ver productos <span aria-hidden="true">↓</span></a>
+      </div>
+      <a class="other-products-banner-credit" href="https://www.pexels.com/photo/man-in-black-clothing-holding-a-white-shopping-bag-6786900/" target="_blank" rel="noopener noreferrer">Foto: Artem Podrez · Pexels ↗</a>
+    </section>
+
+    <section v-if="!isApparelView && !isHowItWorksView" id="productos" class="store-products-section" :class="{ 'store-products-section--other': isOtherProductsView, 'store-products-section--labels': isLabelsView, 'store-products-section--landing': isStoreLandingView }">
       <div class="store-section-heading">
-        <div><span class="store-kicker">CATÁLOGO DE PRODUCTOS</span><h2>Encuentra lo que buscas.</h2></div>
+        <div>
+          <span class="store-kicker">{{ isLabelsView ? "CATÁLOGO DE ETIQUETAS" : isOtherProductsView ? "OTROS PRODUCTOS" : "CATÁLOGO DE PRODUCTOS" }}</span>
+          <h2>{{ isStoreLandingView ? "Explora el catálogo" : isLabelsView ? "Etiquetas para cada idea." : isOtherProductsView ? "Accesorios, hogar y más." : "Encuentra lo que buscas." }}</h2>
+        </div>
         <label class="store-search"><span aria-hidden="true">⌕</span><input v-model="search" aria-label="Buscar productos" placeholder="Busca un producto o acabado..." /></label>
       </div>
-      <div class="store-product-filters" role="group" aria-label="Filtrar por categoría">
+      <div v-if="isStoreLandingView" class="store-collection-toolbar">
+        <span>{{ visibleProducts.length }} {{ visibleProducts.length === 1 ? "producto" : "productos" }}</span>
+        <label>Ordenar por
+          <select v-model="selectedSort" aria-label="Ordenar productos">
+            <option value="featured">Destacados</option>
+            <option value="name-asc">Nombre: A a Z</option>
+            <option value="name-desc">Nombre: Z a A</option>
+          </select>
+        </label>
+      </div>
+      <div v-if="!isOtherProductsView" class="store-product-filters" role="group" aria-label="Filtrar por categoría">
         <button v-for="category in stickerCategories" :key="category" type="button" :class="{ active: selectedCategory === category }" @click="selectedCategory = category">{{ category }}</button>
       </div>
-      <div v-if="visibleProducts.length" class="store-product-grid">
-        <article v-for="(product, index) in visibleProducts" :key="product.id" class="store-product-card sticker-catalog-card">
-          <button class="store-product-visual sticker-product-visual" :style="{ '--sticker-accent': product.accent }" type="button" :aria-label="`Ver detalles de ${product.name}`" @click="openStickerProduct(product)">
-            <span class="store-product-number">{{ String(index + 1).padStart(2, "0") }}</span>
-            <img class="sticker-product-image" :src="product.image" :alt="product.name" loading="lazy" decoding="async">
-            <span class="store-product-quick">Ver detalles <b>↗</b></span>
-          </button>
-          <div class="store-product-info">
-            <div><span>{{ product.category }}</span><h3>{{ product.name }}</h3></div>
-            <strong v-if="getPublishedStickerPrice(product.id) !== null">{{ formatCurrency(getPublishedStickerPrice(product.id) ?? 0) }}+ <small>MXN</small></strong>
-            <strong v-else>Próximamente</strong>
+      <template v-if="!isOtherProductsView && visibleProducts.length">
+        <template v-for="section in displayedStickerProductSections" :key="section.category || 'catalog'">
+          <div class="store-product-division" :class="{ 'store-product-division--landing': isStoreLandingView }">
+            <h3 v-if="isStoreLandingView" class="store-product-division-title">{{ section.category }}</h3>
+            <div class="store-product-grid">
+              <article v-for="(product, index) in section.products" :key="product.id" class="store-product-card sticker-catalog-card">
+                <button class="store-product-visual sticker-product-visual" :style="{ '--sticker-accent': product.accent }" type="button" :aria-label="`Ver detalles de ${product.name}`" @click="openStickerProduct(product)">
+                  <span class="store-product-number">{{ String(section.startIndex + index + 1).padStart(2, "0") }}</span>
+                  <img class="sticker-product-image" :src="product.image" :alt="product.name" loading="lazy" decoding="async">
+                  <span class="store-product-quick">Ver detalles <b>↗</b></span>
+                </button>
+                <div class="store-product-info">
+                  <div><span>{{ product.category }}</span><h3>{{ product.name }}</h3></div>
+                  <strong v-if="getPublishedStickerPrice(product.id) !== null">{{ formatCurrency(getPublishedStickerPrice(product.id) ?? 0) }}+ <small>MXN</small></strong>
+                  <strong v-else>Próximamente</strong>
+                </div>
+                <button class="store-product-link" type="button" @click="openStickerProduct(product)">Materiales y opciones <span>→</span></button>
+              </article>
+            </div>
           </div>
-          <button class="store-product-link" type="button" @click="openStickerProduct(product)">Materiales y opciones <span>→</span></button>
-        </article>
-      </div>
-      <div v-else-if="!visiblePublishedCatalogProducts.length" class="store-no-results"><strong>No encontramos productos</strong><p>Prueba otra búsqueda o categoría.</p></div>
+        </template>
+      </template>
+      <div v-else-if="!isOtherProductsView && !visiblePublishedCatalogProducts.length && !visibleCustomizableProducts.length" class="store-no-results"><strong>{{ search.trim() ? "No encontramos coincidencias" : "No encontramos productos" }}</strong><p>{{ search.trim() ? "Prueba con otro nombre o acabado." : "Prueba otra búsqueda o categoría." }}</p></div>
       <section v-if="visiblePublishedCatalogProducts.length" class="published-catalog-products" aria-labelledby="published-catalog-title">
         <div class="published-catalog-heading">
           <span class="store-kicker">PRODUCTOS PUBLICADOS</span>
-          <h3 id="published-catalog-title">Más productos en nuestro catálogo</h3>
+          <h3 id="published-catalog-title">{{ isOtherProductsView ? "Productos por categoría" : "Más productos en nuestro catálogo" }}</h3>
         </div>
         <div v-for="section in publishedCatalogSections" :key="section.category" class="published-catalog-section">
           <h4 class="published-catalog-section-title">{{ section.category }}</h4>
@@ -496,7 +740,13 @@ onUnmounted(() => {
             <article v-for="product in section.products" :key="product.productId" class="store-product-card published-catalog-product-card">
               <div class="store-product-visual published-catalog-product-visual">
                 <span class="custom-product-availability-badge">PRÓXIMAMENTE</span>
-                <span class="published-catalog-product-icon" aria-hidden="true">◇</span>
+                <ArtworkImage
+                  v-if="product.productImageUrl"
+                  class="published-catalog-product-photo"
+                  :src="product.productImageUrl"
+                  :alt="`Imagen de ${product.name}`"
+                />
+                <span v-else class="published-catalog-product-icon" aria-hidden="true">◇</span>
                 <strong>{{ product.name }}</strong>
               </div>
               <div class="store-product-info">
@@ -510,22 +760,30 @@ onUnmounted(() => {
           </div>
         </div>
       </section>
-      <p v-if="!catalogError && publishedStickerCount === 0" class="storefront-catalog-notice" role="status">
+      <p v-if="!isOtherProductsView && !catalogError && publishedStickerCount === 0" class="storefront-catalog-notice" role="status">
         El catálogo está en preparación. Printly publicará aquí las etiquetas cuando cada presentación tenga precio y disponibilidad confirmados.
       </p>
       <p v-if="catalogError" class="store-demo-note">No fue posible consultar la disponibilidad actual. {{ catalogError }}</p>
-      <p class="store-demo-note">Los precios de venta aparecen solo para productos publicados por Printly. Las fichas resumen medidas, materiales y variantes anunciadas por el proveedor; las dimensiones no publicadas se identifican como tales.</p>
-      <a class="store-source-link" href="https://pegapega.mx/shop/" target="_blank" rel="noopener noreferrer">Ver catálogo y precios vigentes en Pegapega.mx <span>↗</span></a>
+      <p v-if="!isOtherProductsView" class="store-demo-note">Los precios de venta aparecen solo para productos publicados por Printly. Las fichas resumen medidas, materiales y variantes anunciadas por el proveedor; las dimensiones no publicadas se identifican como tales.</p>
+      <a v-if="!isOtherProductsView" class="store-source-link" href="https://pegapega.mx/shop/" target="_blank" rel="noopener noreferrer">Consulta opciones y precios vigentes <span>↗</span></a>
+    </section>
 
-    <div id="personaliza" class="custom-products-section">
+    <section v-if="!isLabelsView && !isHowItWorksView" id="personaliza" class="custom-products-section" :class="{ 'custom-products-section--other': isOtherProductsView, 'custom-products-section--apparel': isApparelView, 'custom-products-section--landing': isStoreLandingView }">
       <div class="store-section-heading">
-        <div><span class="store-kicker">TU ESTUDIO DE PERSONALIZACIÓN</span><h2>Diseña prendas y objetos para ti.</h2></div>
-        <p>Sube tu arte, agrega texto y ajusta la composición en una vista previa interactiva.</p>
+        <div>
+          <span class="store-kicker">{{ isApparelView ? "CAMISAS Y ROPA" : isOtherProductsView ? "ACCESORIOS, TAZAS, HOGAR Y MÁS" : "TU ESTUDIO DE PERSONALIZACIÓN" }}</span>
+          <h2>{{ isApparelView ? "Prendas para personalizar." : isOtherProductsView ? "Personaliza otros productos." : "Diseña prendas y objetos para ti." }}</h2>
+        </div>
+        <p>{{ isApparelView ? "Explora camisas y otras prendas personalizables." : isOtherProductsView ? "Explora accesorios, bebidas, hogar, decoración y más." : "Sube tu arte, agrega texto y ajusta la composición en una vista previa interactiva." }}</p>
       </div>
-      <div v-if="customizableProducts.length" class="store-product-grid custom-product-grid">
-        <article v-for="(product, index) in customizableProducts" :key="product.id" class="store-product-card custom-product-card">
+      <div v-if="visibleCustomizableProducts.length">
+        <template v-for="section in visibleCustomizableProductSections" :key="section.category">
+          <h3 v-if="isOtherProductsView" class="other-product-category-title">{{ section.category }}</h3>
+          <div class="store-product-grid custom-product-grid">
+        <article v-for="(product, index) in section.products" :id="product.id === firstShirtProductId ? 'camisas' : undefined" :key="product.id" class="store-product-card custom-product-card">
           <RouterLink :to="{ name: 'storefront-designer', params: { productId: product.id } }" class="custom-product-visual" :style="{ '--merch-color': product.color }" :aria-label="`Personalizar ${product.name}`">
             <span class="store-product-number">{{ String(index + 1).padStart(2, "0") }}</span>
+            <template v-if="!product.productImageUrl">
             <svg class="custom-product-defs" aria-hidden="true" focusable="false">
               <defs>
                 <linearGradient :id="`merch-finish-${product.id}`" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -626,6 +884,13 @@ onUnmounted(() => {
               <strong>{{ product.kind === "mug" ? "BUEN DÍA" : product.kind === "bottle" ? "A TU RITMO" : "HECHO PARA TI" }}</strong>
               <small>PRINTLY STUDIO</small>
             </span>
+            </template>
+            <ArtworkImage
+              v-else
+              class="custom-product-photo"
+              :src="product.productImageUrl"
+              :alt="`Imagen de ${product.name}`"
+            />
             <span class="custom-design-badge">CREA TU DISEÑO <b>↗</b></span>
             <span v-if="getDesignerAvailabilityLabel(product.id) === 'Próximamente'" class="custom-product-availability-badge">PRÓXIMAMENTE</span>
           </RouterLink>
@@ -639,21 +904,37 @@ onUnmounted(() => {
           <RouterLink :to="{ name: 'storefront-designer', params: { productId: product.id } }" class="store-product-link custom-product-cta">
             {{ getPublishedDesignerProduct(product.id) ? "Abrir diseñador profesional" : "Explorar diseñador" }} <span>→</span>
           </RouterLink>
+          <button v-if="isApparelView || isOtherProductsView" type="button" class="custom-product-feedback-cta" @click="openProductFeedback(product)">
+            Reseñas y preguntas <span>★</span>
+          </button>
         </article>
+          </div>
+        </template>
       </div>
       <p v-if="catalogError" class="custom-products-note" role="alert">No se pudo verificar qué productos están disponibles para compra. {{ catalogError }}</p>
-      <p v-else-if="!customizableProducts.length" class="custom-products-note">Aún no hay productos publicados que se puedan personalizar. Consulta el catálogo para ver los demás productos disponibles próximamente.</p>
+      <p v-else-if="!visibleCustomizableProducts.length" class="custom-products-note">{{ search.trim() ? "No encontramos productos personalizables con ese término. Prueba otra búsqueda." : isApparelView ? "Aún no hay camisas u otras prendas publicadas para personalizar." : "Aún no hay productos publicados que se puedan personalizar. Consulta el catálogo para ver los demás productos disponibles próximamente." }}</p>
       <p v-else class="custom-products-note">En esta sección solo aparecen productos publicados con una plantilla compatible para personalizarlos.</p>
-    </div>
     </section>
 
-    <section class="store-cta">
+    <section v-if="isOtherProductsView" class="other-products-banner other-products-banner--mug" aria-labelledby="other-products-banner-cta-title">
+      <div class="other-products-banner-inner">
+        <div>
+          <span class="other-products-banner-kicker">TU IDEA, EN ALGO COTIDIANO</span>
+          <h2 id="other-products-banner-cta-title">Haz espacio para algo hecho por ti.</h2>
+          <p>Abre el diseñador y explora las opciones para tu próximo proyecto.</p>
+        </div>
+        <RouterLink class="other-products-banner-link" to="/store/design">Ir al diseñador <span aria-hidden="true">↗</span></RouterLink>
+      </div>
+      <a class="other-products-banner-credit" href="https://www.pexels.com/photo/a-woman-holding-a-mug-8546866/" target="_blank" rel="noopener noreferrer">Foto: Kaboompics · Pexels ↗</a>
+    </section>
+
+    <section v-if="!isLabelsView && !isApparelView && !isOtherProductsView && !isHowItWorksView" class="store-cta">
       <div><span class="store-kicker">BUSCA TU PRÓXIMO ACABADO</span><h2>De un diseño a una idea que se pega.</h2><p>Consulta los detalles y opciones directamente en la página del producto.</p></div>
-      <a href="https://pegapega.mx/shop/" target="_blank" rel="noopener noreferrer" class="store-cta-link">Abrir el catálogo original <span>↗</span></a>
+      <a href="https://pegapega.mx/shop/" target="_blank" rel="noopener noreferrer" class="store-cta-link">Explorar opciones y acabados <span>↗</span></a>
       <div class="store-cta-orbit"></div>
     </section>
 
-    <div v-if="selectedProduct" class="sticker-detail-backdrop" @click.self="closeStickerDetail" @keydown.esc="closeStickerDetail">
+    <div v-if="selectedProduct && !isHowItWorksView" class="sticker-detail-backdrop" @click.self="closeStickerDetail" @keydown.esc="closeStickerDetail">
       <section class="sticker-detail-modal" role="dialog" aria-modal="true" :aria-label="selectedProduct.name">
         <button class="sticker-detail-close" type="button" aria-label="Cerrar detalles" @click="closeStickerDetail">×</button>
         <div
@@ -781,7 +1062,17 @@ onUnmounted(() => {
           <div class="sticker-detail-block"><h3>Características publicadas</h3><ul><li v-for="feature in selectedProduct.features" :key="feature">{{ feature }}</li></ul></div>
           <div v-if="selectedProductOptions.length" class="sticker-detail-block"><h3>Opciones disponibles</h3><ul><li v-for="option in selectedProductOptions" :key="option">{{ option }}</li></ul></div>
           <p class="sticker-detail-source">Detalles resumidos y parafraseados del sitio del proveedor. Algunas fichas pueden tener información incompleta o inconsistente; verifica configuración y precio final antes de ordenar.</p>
+          <StorefrontProductFeedback :product-id="selectedProduct.id" :product-name="selectedProduct.name" resource="sticker" />
         </div>
+      </section>
+    </div>
+
+    <div v-if="feedbackProduct" class="sticker-detail-backdrop" @click.self="closeProductFeedback" @keydown.esc="closeProductFeedback">
+      <section class="product-feedback-modal" role="dialog" aria-modal="true" :aria-label="`Opiniones sobre ${feedbackProduct.name}`">
+        <button class="sticker-detail-close" type="button" aria-label="Cerrar opiniones" @click="closeProductFeedback">×</button>
+        <span class="store-kicker">{{ feedbackProduct.category }}</span>
+        <h2>{{ feedbackProduct.name }}</h2>
+        <StorefrontProductFeedback :key="feedbackProduct.id" :product-id="feedbackProduct.id" :product-name="feedbackProduct.name" resource="product" />
       </section>
     </div>
   </main>

@@ -3,9 +3,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useRoute } from "vue-router";
 import { RouterLink } from "vue-router";
 import { customerProducts, defaultCustomerProduct, getCustomerProductTemplate } from "../data/customerProducts";
-import { getPrintTextColorName, normalizePrintTextColors } from "../data/printTextColors";
+import { normalizePrintTextColors } from "../data/printTextColors";
 import { getProductVariantColorValue } from "../data/productColors";
-import type { CustomerDesignerOptions } from "../types";
+import type { CustomerDesignerOptions, ProductColorOption } from "../types";
 import api, { getErrorMessage } from "../services/api";
 import { deleteCustomerArtwork, saveCustomerArtwork } from "../services/customerArtwork";
 import { addOrIncrementCartItem, fingerprintArtwork, type StorefrontCartItem } from "../services/storefrontCart";
@@ -27,6 +27,7 @@ interface PublishedDesignerProduct {
   productType: string;
   textColorOptions: string[];
   customerDesignerOptions?: Partial<CustomerDesignerOptions>;
+  productColorOptions?: ProductColorOption[];
   defaultProductColor?: string;
   variants: PublishedDesignerVariant[];
 }
@@ -51,6 +52,15 @@ const freeProductId = ref("");
 const isFreeMode = computed(() => !routeProductId.value);
 const legacyProduct = computed(() => customerProducts.find((item) => item.id === routeProductId.value));
 const publishedDesignerProducts = ref<PublishedDesignerProduct[]>([]);
+const productSearch = ref("");
+const productSelectorUsed = ref(false);
+const filteredDesignerProducts = computed(() => {
+  const query = productSearch.value.trim().toLocaleLowerCase("es-MX");
+  if (!query) return publishedDesignerProducts.value;
+  return publishedDesignerProducts.value.filter((item) =>
+    `${item.name} ${item.productType}`.toLocaleLowerCase("es-MX").includes(query),
+  );
+});
 const publishedProduct = computed(() => {
   const requestedProductId = routeProductId.value || freeProductId.value;
   return publishedDesignerProducts.value.find((item) => item.productId === requestedProductId)
@@ -87,20 +97,33 @@ const artworkUrl = computed(() => currentSideDesign.value.artworkUrl);
 const publishedColorValues = computed(() => [...new Set((publishedProduct.value?.variants ?? [])
   .map((variant) => variant.color?.trim())
   .filter((color): color is string => Boolean(color)))]);
-const publishedColors = computed(() => publishedColorValues.value.map((value) => ({
-  value,
-  name: product.value.colors.find((color) => color.value.toLowerCase() === value.toLowerCase() || color.name.toLowerCase() === value.toLowerCase())?.name ?? value,
-})));
-const publishedTextColors = computed(() => publishedProduct.value && designerOptions.value.printTextColors
-  ? normalizePrintTextColors(publishedProduct.value.textColorOptions)
-    .map((value) => ({ value, name: getPrintTextColorName(value) }))
-  : []);
+const publishedColors = computed(() => publishedColorValues.value.map((value) => {
+  const configuredColor = publishedProduct.value?.productColorOptions?.find((color) =>
+    color.name.toLowerCase() === value.toLowerCase(),
+  );
+  const templateColor = product.value.colors.find((color) =>
+    color.value.toLowerCase() === value.toLowerCase() || color.name.toLowerCase() === value.toLowerCase(),
+  );
+  return configuredColor
+    ? { ...configuredColor }
+    : templateColor
+      ? { name: templateColor.name, value: templateColor.value }
+      : { name: value, value };
+}));
 function resolvePreviewColor(raw: string) {
+  const configuredColor = publishedProduct.value?.productColorOptions?.find((color) =>
+    color.name.toLowerCase() === raw.toLowerCase() || color.value.toLowerCase() === raw.toLowerCase(),
+  );
+  if (configuredColor) return configuredColor.value;
   const known = getProductVariantColorValue(raw, product.value.colors);
   if (known) return known;
   return typeof CSS !== "undefined" && CSS.supports("color", raw) ? raw : product.value.color;
 }
 const selectedPreviewColor = computed(() => resolvePreviewColor(selectedColor.value));
+const selectedColorLabel = computed(() => publishedColors.value.find((color) =>
+  color.name.toLowerCase() === selectedColor.value.toLowerCase()
+  || color.value.toLowerCase() === selectedColor.value.toLowerCase(),
+)?.name ?? selectedColor.value);
 const variantsForColor = computed(() => (publishedProduct.value?.variants ?? [])
   .filter((variant) => !publishedColorValues.value.length || variant.color?.trim() === selectedColor.value));
 const selectedVariantRecord = computed(() => variantsForColor.value.find((variant) => variant.id === selectedVariantId.value) ?? variantsForColor.value[0]);
@@ -247,7 +270,11 @@ watch(selectedColor, () => {
 
 watch(routeProductId, () => {
   initializedProductId.value = "";
-  if (!routeProductId.value) freeProductId.value = "";
+  if (!routeProductId.value) {
+    freeProductId.value = "";
+    productSearch.value = "";
+    productSelectorUsed.value = false;
+  }
   selectedColor.value = product.value.color;
   textColor.value = "#252632";
   selectedVariantId.value = "";
@@ -561,17 +588,31 @@ onMounted(() => {
   <main class="customer-designer-page">
     <div class="customer-designer-heading">
       <RouterLink to="/store#productos" class="customer-back-link"><span>←</span> Volver a la tienda</RouterLink>
-      <div class="customer-designer-title"><div><span class="store-kicker">{{ product.category }} · DISEÑO PERSONALIZADO</span><h1>Diseña algo <em>tuyo.</em></h1><p>Personaliza los detalles y mira cómo toma forma.</p></div><span class="designer-save-status"><i></i> Vista previa en vivo</span></div>
-      <ol class="customer-steps"><li class="step-done"><span>✓</span> Elige tu pieza</li><li class="step-current"><span>02</span> Personalízala</li><li><span>03</span> Revísala</li></ol>
+      <div class="customer-designer-title">
+        <div>
+          <span class="store-kicker">{{ product.category }} · DISEÑO PERSONALIZADO</span>
+          <h1>Diseña algo <em>tuyo.</em></h1>
+          <p>Personaliza los detalles y mira cómo toma forma.</p>
+        </div>
+      </div>
     </div>
     <div class="customer-designer-workspace">
       <section class="customer-preview-card">
-        <div class="customer-preview-top"><div><span class="store-kicker">VISTA PREVIA</span><h2>{{ publishedProduct?.name ?? product.name }}</h2></div><span class="preview-tag">MAQUETA DIGITAL</span></div>
+        <div class="customer-preview-top">
+          <div>
+            <span class="store-kicker">VISTA PREVIA</span>
+            <h2>{{ publishedProduct?.name ?? product.name }}</h2>
+          </div>
+        </div>
         <div v-if="designerOptions.sides" class="customer-side-switch" role="group" aria-label="Seleccionar lado del producto">
           <button type="button" :class="{ selected: selectedSide === 'front' }" :aria-pressed="selectedSide === 'front'" @click="setSelectedSide('front')"><span>◉</span> Frente</button>
           <button type="button" :class="{ selected: selectedSide === 'back' }" :aria-pressed="selectedSide === 'back'" @click="setSelectedSide('back')"><span>◉</span> Parte trasera <i v-if="sideDesigns.back.artworkUrl" aria-label="Imagen agregada">✓</i></button>
         </div>
         <div class="customer-preview-stage" :class="{ 'is-viewing-back': selectedSide === 'back' }">
+          <div class="customer-preview-status" aria-live="polite">
+            <span class="customer-preview-live"><i aria-hidden="true"></i> VISTA EN VIVO</span>
+            <span class="customer-preview-color"><i :style="{ '--swatch': selectedPreviewColor }" aria-hidden="true"></i>{{ selectedColorLabel }}</span>
+          </div>
           <div class="customer-product-mockup" :class="`mockup-${product.kind}`">
             <Transition name="mockup-flip" mode="out-in">
             <div :key="selectedSide" class="customer-mockup-face" :class="`mockup-side-${selectedSide}`" :style="{ '--product-color': selectedPreviewColor }">
@@ -648,7 +689,7 @@ onMounted(() => {
               >
                 <img v-if="artworkUrl" class="customer-design-image" :src="artworkUrl" :alt="`Diseño para la ${sideLabel}`" @error="handleArtworkLoadError" />
                 <span v-if="text" class="customer-design-text" :style="{ color: textColor }">{{ text }}</span>
-                <span v-if="!artworkUrl && !text" class="customer-design-text customer-design-placeholder">Tu diseño en la {{ sideLabel }}</span>
+                <span v-if="!artworkUrl && !text" class="customer-design-text customer-design-placeholder">Tu diseño</span>
                 <button
                   v-if="artworkUrl && designerOptions.transform"
                   class="customer-design-resize-handle"
@@ -665,21 +706,38 @@ onMounted(() => {
             </div>
             </Transition>
           </div>
-          <span class="preview-side-label">{{ selectedSide === "front" ? "VISTA FRONTAL" : "VISTA TRASERA" }} <i></i></span>
         </div>
-        <div class="customer-preview-disclaimer"><span>ⓘ</span><p>La vista previa es una referencia digital. El resultado final puede variar según el material y el proceso de impresión.</p></div>
+        <div class="customer-preview-disclaimer"><span>ⓘ</span><p>Vista ilustrativa. El resultado final puede variar según el material y la impresión.</p></div>
       </section>
       <section class="customer-controls-card">
         <div class="customer-control-section">
-          <div class="customer-control-heading"><span class="customer-control-number">01</span><div><h2>Elige tus opciones</h2><p>Escoge el acabado y la variante de tu producto.</p></div></div>
-          <label v-if="isFreeMode" class="customer-input-label" for="free-product">Producto disponible</label>
-          <select v-if="isFreeMode" id="free-product" class="customer-product-select" :value="publishedProduct?.productId ?? ''" :disabled="publishedCatalogLoading || !publishedDesignerProducts.length" @change="selectFreeProduct(($event.target as HTMLSelectElement).value)">
-            <option v-if="!publishedDesignerProducts.length" value="">No hay productos disponibles</option>
-            <option v-for="item in publishedDesignerProducts" :key="item.productId" :value="item.productId">{{ item.name }}</option>
-          </select>
-          <span v-if="publishedColors.length" class="customer-control-label">COLOR DEL PRODUCTO · {{ publishedColors.find((color) => color.value === selectedColor)?.name }}</span>
+          <div class="customer-control-heading"><span class="customer-control-number">01</span><div><h2>Color y talla</h2></div></div>
+          <template v-if="isFreeMode">
+            <label class="customer-input-label" for="free-product-search">Buscar producto</label>
+            <div class="customer-product-search">
+              <span aria-hidden="true">⌕</span>
+              <input id="free-product-search" v-model="productSearch" type="search" placeholder="Busca por nombre..." :disabled="publishedCatalogLoading || !publishedDesignerProducts.length">
+            </div>
+            <label class="customer-input-label" for="free-product">Producto disponible</label>
+            <select
+              id="free-product"
+              class="customer-product-select"
+              :class="{ 'is-attention': !publishedCatalogLoading && publishedDesignerProducts.length > 0 && !productSelectorUsed }"
+              :value="filteredDesignerProducts.some((item) => item.productId === publishedProduct?.productId) ? publishedProduct?.productId ?? '' : ''"
+              :disabled="publishedCatalogLoading || !publishedDesignerProducts.length"
+              @focus="productSelectorUsed = true"
+              @change="selectFreeProduct(($event.target as HTMLSelectElement).value)"
+            >
+              <option v-if="!publishedDesignerProducts.length" value="">No hay productos disponibles</option>
+              <option v-else-if="!filteredDesignerProducts.length" value="" disabled>No encontramos productos</option>
+              <option v-else-if="!filteredDesignerProducts.some((item) => item.productId === publishedProduct?.productId)" value="" disabled>Elige un producto</option>
+              <option v-for="item in filteredDesignerProducts" :key="item.productId" :value="item.productId">{{ item.name }}</option>
+            </select>
+            <p v-if="productSearch && !filteredDesignerProducts.length" class="customer-product-search-empty" role="status">No hay productos que coincidan con “{{ productSearch }}”.</p>
+          </template>
+          <span v-if="publishedColors.length" class="customer-control-label">COLOR DEL PRODUCTO · {{ publishedColors.find((color) => color.name.toLowerCase() === selectedColor.toLowerCase() || color.value.toLowerCase() === selectedColor.toLowerCase())?.name }}</span>
           <div v-if="designerOptions.productColors && publishedColors.length > 1" class="customer-color-options">
-            <button v-for="color in publishedColors" :key="color.value" type="button" class="customer-color-swatch" :class="{ selected: selectedColor === color.value }" :style="{ '--swatch': resolvePreviewColor(color.value) }" :aria-label="color.name" :aria-pressed="selectedColor === color.value" @click="selectedColor = color.value"></button>
+            <button v-for="color in publishedColors" :key="color.name" type="button" class="customer-color-swatch" :class="{ selected: selectedColor === color.name }" :style="{ '--swatch': resolvePreviewColor(color.value) }" :aria-label="color.name" :aria-pressed="selectedColor === color.name" @click="selectedColor = color.name"></button>
           </div>
           <span class="customer-control-label customer-size-label">{{ product.variantLabel }}</span>
           <div v-if="variantsForColor.length" class="customer-size-options"><button v-for="variant in variantsForColor" :key="variant.id" type="button" :class="{ selected: selectedVariantRecord?.id === variant.id }" :aria-pressed="selectedVariantRecord?.id === variant.id" @click="selectedVariantId = variant.id">{{ variant.size ?? variant.name }}</button></div>
@@ -694,21 +752,11 @@ onMounted(() => {
           </div>
         </div>
         <div class="customer-control-section">
-          <div class="customer-control-heading"><span class="customer-control-number">02</span><div><h2>Agrega tu diseño</h2><p>Escribe algo o carga una imagen.</p></div></div>
+          <div class="customer-control-heading"><span class="customer-control-number">02</span><div><h2>Personaliza tu diseño</h2><p>Añade texto o una imagen.</p></div></div>
           <template v-if="designerOptions.text">
             <label class="customer-input-label" for="design-text">Tu texto</label>
             <textarea id="design-text" v-model="text" maxlength="60" rows="2" placeholder="Escribe algo que te represente..."></textarea>
-            <div v-if="designerOptions.printTextColors" class="customer-text-options">
-              <div class="customer-print-color-control">
-                <span class="customer-control-label">Color de impresión</span>
-                <span class="customer-print-color-name">{{ publishedTextColors.find((color) => color.value === textColor)?.name }}</span>
-                <div v-if="publishedTextColors.length" class="customer-print-color-options" role="group" aria-label="Colores de impresión habilitados">
-                  <button v-for="color in publishedTextColors" :key="color.value" type="button" class="customer-print-color-swatch" :class="{ selected: textColor === color.value }" :style="{ '--swatch': color.value }" :aria-label="`Usar color ${color.name}`" :aria-pressed="textColor === color.value" :title="color.name" @click="textColor = color.value"></button>
-                </div>
-              </div>
-              <span class="customer-text-count">{{ text.length }}/60</span>
-            </div>
-            <span v-else class="customer-text-count">{{ text.length }}/60</span>
+            <div class="customer-text-count">{{ text.length }}/60</div>
           </template>
           <template v-if="designerOptions.artwork">
             <input ref="fileInput" class="visually-hidden" type="file" accept="image/png,image/jpeg,image/webp" @change="uploadArtwork">
@@ -732,7 +780,7 @@ onMounted(() => {
           </template>
         </div>
         <div v-if="designerOptions.transform" class="customer-control-section customer-adjust-section">
-          <div class="customer-control-heading"><span class="customer-control-number">03</span><div><h2>Ajusta tu composición</h2><p>Arrastra el diseño para moverlo y la esquina inferior para cambiar el tamaño de la imagen. También puedes usar los controles; el diseño se mantiene dentro del área de impresión.</p></div></div>
+          <div class="customer-control-heading"><span class="customer-control-number">03</span><div><h2>Ajusta tu diseño</h2><p>Arrástralo en la vista previa o ajusta su posición, tamaño y rotación.</p></div></div>
           <label class="customer-range-control">Tamaño <span>{{ Math.round(scale) }}%</span><input v-model.number="scale" type="range" min="10" max="100" step="1" aria-label="Tamaño del diseño"></label>
           <label class="customer-range-control">Posición horizontal <span>{{ Math.round(positionX) }}%</span><input :value="positionX" type="range" min="0" max="100" step="1" aria-label="Posición horizontal del diseño" @input="updateHorizontalPosition"></label>
           <label class="customer-range-control">Posición vertical <span>{{ Math.round(positionY) }}%</span><input :value="positionY" type="range" min="0" max="100" step="1" aria-label="Posición vertical del diseño" @input="updateVerticalPosition"></label>

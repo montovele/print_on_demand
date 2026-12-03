@@ -66,19 +66,33 @@ router.get("/assets/:id", asyncRoute(async (req, res) => {
     where: { id: pathParam(req, "id"), tenantId: res.locals.auth.tenantId },
   });
   if (!asset) throw new HttpError(404, "Archivo de diseño no encontrado.", "ARTWORK_NOT_FOUND");
+  let artwork: Buffer;
+  try {
+    artwork = await readFile(resolve(artworkRoot, asset.storageKey));
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      throw new HttpError(404, "El archivo de diseño ya no está disponible.", "ARTWORK_FILE_NOT_FOUND");
+    }
+    throw error;
+  }
   res.setHeader("Cache-Control", "private, max-age=3600");
   res.setHeader("X-Content-Type-Options", "nosniff");
-  res.type(asset.mimeType).send(await readFile(resolve(artworkRoot, asset.storageKey)));
+  res.type(asset.mimeType).send(artwork);
 }));
 
 router.delete("/assets/:id", requireCsrf, requireRole("owner", "admin", "editor"), asyncRoute(async (req, res) => {
   const id = pathParam(req, "id");
   const asset = await prisma.productArtworkAsset.findFirst({
     where: { id, tenantId: res.locals.auth.tenantId },
-    include: { product: { select: { id: true } } },
+    include: {
+      product: { select: { id: true } },
+      displayImageProduct: { select: { id: true } },
+    },
   });
   if (!asset) throw new HttpError(404, "Archivo de diseño no encontrado.", "ARTWORK_NOT_FOUND");
-  if (asset.product) throw new HttpError(409, "No se puede eliminar una imagen que utiliza un producto.", "ARTWORK_IN_USE");
+  if (asset.product || asset.displayImageProduct) {
+    throw new HttpError(409, "No se puede eliminar una imagen que utiliza un producto.", "ARTWORK_IN_USE");
+  }
   await prisma.productArtworkAsset.delete({ where: { id: asset.id } });
   await unlink(resolve(artworkRoot, asset.storageKey));
   res.status(204).end();

@@ -3,6 +3,7 @@ import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import express, { Router } from "express";
+import rateLimit from "express-rate-limit";
 import Stripe from "stripe";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -16,9 +17,17 @@ import { getCheapestUpsRate, type UpsDestination } from "./ups.js";
 import { getDefaultStickerVariantPricing } from "./sticker-pricing.js";
 import { getEnabledTextColors, isEnabledTextColor } from "./text-color-options.js";
 import { getCustomerDesignerOptions, getDefaultProductColor } from "./customer-designer-options.js";
+import { getCustomerProductColors } from "../products/customer-designer-options.js";
 
 const router = Router();
 const stripe = config.STRIPE_SECRET_KEY ? new Stripe(config.STRIPE_SECRET_KEY) : null;
+const stickerFeedbackLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { error: { code: "FEEDBACK_RATE_LIMITED", message: "Has enviado varias solicitudes. Inténtalo más tarde." } },
+});
 const artworkRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../uploads/artwork");
 const storefrontDesignerProductTypeSet = new Set<string>(storefrontDesignerProductTypes);
 const orderDesignSideSchema = z.object({
@@ -65,6 +74,16 @@ const customerCheckoutSchema = z.object({
 const shippingQuoteSchema = shippingAddressSchema.extend({
   packageCount: z.number().int().min(1).max(30),
 });
+const stickerReviewSchema = z.object({
+  authorName: z.string().trim().min(2).max(80),
+  rating: z.number().int().min(1).max(5),
+  title: z.string().trim().min(3).max(120),
+  body: z.string().trim().min(10).max(2000),
+});
+const stickerQuestionSchema = z.object({
+  authorName: z.string().trim().min(2).max(80),
+  question: z.string().trim().min(10).max(2000),
+});
 
 const stickerProducts = [
   { id: "stickers-con-nombre-y-bandera", name: "Nombre y bandera", description: "Planilla personalizable de nombres y banderas en vinil reflejante o transparente.", variants: ["S · 8.5 × 1 cm · 24 piezas", "M · 12.5 × 1.5 cm · 12 piezas", "L · 16.5 × 2 cm · 4 piezas", "XL · 23.5 × 3 cm · 4 piezas"] },
@@ -86,6 +105,31 @@ const stickerProducts = [
 ] as const;
 const stickerProductIds = new Set<string>(stickerProducts.map((product) => product.id));
 
+function getStickerExternalProductId(req: express.Request) {
+  const externalProductId = pathParam(req, "externalProductId");
+  if (!stickerProductIds.has(externalProductId)) {
+    throw new HttpError(404, "La etiqueta solicitada no existe.", "STICKER_NOT_FOUND");
+  }
+  return externalProductId;
+}
+
+async function getStorefrontProductFeedbackTarget(req: express.Request) {
+  const tenant = await getStorefrontTenant();
+  const productId = pathParam(req, "productId");
+  const product = await prisma.product.findFirst({
+    where: {
+      id: productId,
+      tenantId: tenant.id,
+      status: "published",
+      fulfillmentMode: "in_house",
+      productType: { in: [...storefrontDesignerProductTypes] },
+    },
+    select: { id: true },
+  });
+  if (!product) throw new HttpError(404, "El producto solicitado no existe o no está publicado.", "STOREFRONT_PRODUCT_NOT_FOUND");
+  return { tenantId: tenant.id, productId: product.id };
+}
+
 async function getStorefrontTenant() {
   const tenantId = config.STOREFRONT_TENANT_ID;
   if (!tenantId) throw new HttpError(503, "La tienda central todavía no está configurada.", "STOREFRONT_NOT_CONFIGURED");
@@ -93,6 +137,123 @@ async function getStorefrontTenant() {
   if (!tenant) throw new HttpError(503, "La cuenta operativa de la tienda no existe o está suspendida.", "STOREFRONT_TENANT_UNAVAILABLE");
   return tenant;
 }
+
+router.get("/product-images/:id", asyncRoute(async (req, res) => {
+  const tenant = await getStorefrontTenant();
+  const asset = await prisma.productArtworkAsset.findFirst({
+    where: {
+      id: pathParam(req, "id"),
+      tenantId: tenant.id,
+      displayImageProduct: { status: "published", tenantId: tenant.id },
+    },
+  });
+  if (!asset) throw new HttpError(404, "Imagen de producto no encontrada.", "PRODUCT_IMAGE_NOT_FOUND");
+  let image: Buffer;
+  try {
+    image = await readFile(resolve(artworkRoot, asset.storageKey));
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      throw new HttpError(404, "La imagen del producto ya no está disponible.", "PRODUCT_IMAGE_FILE_NOT_FOUND");
+    }
+    throw error;
+  }
+  res.setHeader("Cache-Control", "public, max-age=3600");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.type(asset.mimeType).send(image);
+}));
+
+async function sendStorefrontFeedback(res: express.Response, tenantId: string, productExternalId: string) {
+  const where = { tenantId, productExternalId };
+  const [summary, reviews, reviewCount, questions, questionCount] = await Promise.all([
+    prisma.storefrontReview.aggregate({ where, _avg: { rating: true } }),
+    prisma.storefrontReview.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      take: 50,
+      select: { id: true, authorName: true, rating: true, title: true, body: true, createdAt: true },
+    }),
+    prisma.storefrontReview.count({ where }),
+    prisma.storefrontQuestion.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      take: 50,
+      select: { id: true, authorName: true, question: true, createdAt: true },
+    }),
+    prisma.storefrontQuestion.count({ where }),
+  ]);
+  res.json({
+    averageRating: summary._avg.rating ?? 0,
+    reviewCount,
+    reviews,
+    questionCount,
+    questions,
+  });
+}
+
+async function createStorefrontReview(
+  res: express.Response,
+  tenantId: string,
+  productExternalId: string,
+  body: z.infer<typeof stickerReviewSchema>,
+) {
+  const review = await prisma.storefrontReview.create({
+    data: { tenantId, productExternalId, ...body },
+    select: { id: true, authorName: true, rating: true, title: true, body: true, createdAt: true },
+  });
+  res.status(201).json({ item: review });
+}
+
+async function createStorefrontQuestion(
+  res: express.Response,
+  tenantId: string,
+  productExternalId: string,
+  body: z.infer<typeof stickerQuestionSchema>,
+) {
+  const question = await prisma.storefrontQuestion.create({
+    data: { tenantId, productExternalId, ...body },
+    select: { id: true, authorName: true, question: true, createdAt: true },
+  });
+  res.status(201).json({ item: question });
+}
+
+router.get("/stickers/:externalProductId/feedback", asyncRoute(async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const externalProductId = getStickerExternalProductId(req);
+  const tenant = await getStorefrontTenant();
+  await sendStorefrontFeedback(res, tenant.id, externalProductId);
+}));
+
+router.post("/stickers/:externalProductId/reviews", stickerFeedbackLimiter, asyncRoute(async (req, res) => {
+  const externalProductId = getStickerExternalProductId(req);
+  const body = assertBody(stickerReviewSchema, req.body);
+  const tenant = await getStorefrontTenant();
+  await createStorefrontReview(res, tenant.id, externalProductId, body);
+}));
+
+router.post("/stickers/:externalProductId/questions", stickerFeedbackLimiter, asyncRoute(async (req, res) => {
+  const externalProductId = getStickerExternalProductId(req);
+  const body = assertBody(stickerQuestionSchema, req.body);
+  const tenant = await getStorefrontTenant();
+  await createStorefrontQuestion(res, tenant.id, externalProductId, body);
+}));
+
+router.get("/products/:productId/feedback", asyncRoute(async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const { tenantId, productId } = await getStorefrontProductFeedbackTarget(req);
+  await sendStorefrontFeedback(res, tenantId, productId);
+}));
+
+router.post("/products/:productId/reviews", stickerFeedbackLimiter, asyncRoute(async (req, res) => {
+  const body = assertBody(stickerReviewSchema, req.body);
+  const { tenantId, productId } = await getStorefrontProductFeedbackTarget(req);
+  await createStorefrontReview(res, tenantId, productId, body);
+}));
+
+router.post("/products/:productId/questions", stickerFeedbackLimiter, asyncRoute(async (req, res) => {
+  const body = assertBody(stickerQuestionSchema, req.body);
+  const { tenantId, productId } = await getStorefrontProductFeedbackTarget(req);
+  await createStorefrontQuestion(res, tenantId, productId, body);
+}));
 
 router.get("/catalog", asyncRoute(async (_req, res) => {
   res.setHeader("Cache-Control", "no-store");
@@ -109,7 +270,7 @@ router.get("/catalog", asyncRoute(async (_req, res) => {
         fulfillmentMode: "in_house",
         productType: { in: [...storefrontDesignerProductTypes] },
       },
-      include: { variants: true },
+      include: { variants: true, productImageAsset: { select: { id: true } } },
     }),
     prisma.product.findMany({
       where: {
@@ -118,7 +279,7 @@ router.get("/catalog", asyncRoute(async (_req, res) => {
         fulfillmentMode: "in_house",
         productType: { notIn: [...storefrontDesignerProductTypes] },
       },
-      include: { variants: true },
+      include: { variants: true, productImageAsset: { select: { id: true } } },
     }),
   ]);
   res.json({
@@ -146,8 +307,10 @@ router.get("/catalog", asyncRoute(async (_req, res) => {
         productId: product.id,
         name: product.name,
         productType: product.productType,
+        productImageUrl: product.productImageAsset ? `/storefront/product-images/${product.productImageAsset.id}` : null,
         textColorOptions: getEnabledTextColors(product.designConfig),
         customerDesignerOptions: getCustomerDesignerOptions(product.designConfig),
+        productColorOptions: getCustomerProductColors(product.designConfig),
         defaultProductColor,
         variants: variants.map((variant) => ({
           id: variant.id,
@@ -172,6 +335,7 @@ router.get("/catalog", asyncRoute(async (_req, res) => {
             name: product.name,
             description: product.description,
             productType: product.productType,
+            productImageUrl: product.productImageAsset ? `/storefront/product-images/${product.productImageAsset.id}` : null,
             startingPrice: prices.length ? Math.min(...prices) : null,
           }];
         }),

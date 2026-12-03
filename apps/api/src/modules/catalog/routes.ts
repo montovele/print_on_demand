@@ -28,7 +28,7 @@ router.get("/products", asyncRoute(async (_req, res) => {
         status: res.locals.auth.role === "customer" ? "published" : { not: "archived" },
         fulfillmentMode: "in_house",
       },
-      include: { variants: true, artworkAsset: { select: { id: true } } },
+      include: { variants: true, artworkAsset: { select: { id: true } }, productImageAsset: { select: { id: true } } },
       orderBy: { updatedAt: "desc" },
     });
     res.json({
@@ -38,7 +38,9 @@ router.get("/products", asyncRoute(async (_req, res) => {
         externalId: product.id,
         name: product.name,
         type: product.productionMethod,
-        imageUrl: product.artworkAsset ? `/designer/assets/${product.artworkAsset.id}` : null,
+        imageUrl: product.productImageAsset
+          ? `/designer/assets/${product.productImageAsset.id}`
+          : product.artworkAsset ? `/designer/assets/${product.artworkAsset.id}` : null,
         variantCount: product.variants.length,
         description: product.description,
         providerCode: "in_house",

@@ -19,7 +19,7 @@ export function encryptSecret(value: string): string {
 
 export function decryptSecret(value: string): string {
   const [version, ivText, tagText, encryptedText] = value.split(":");
-  if (version !== "v1" || !ivText || !tagText || !encryptedText) {
+  if (version !== "v1" || !ivText || !tagText || encryptedText === undefined) {
     throw new HttpError(500, "No se pudo descifrar la credencial almacenada.", "CREDENTIAL_FORMAT_INVALID");
   }
   try {

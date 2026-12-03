@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { config } from "../../config.js";
 import { HttpError } from "../../lib/http.js";
+import { getUpsConfiguration, type UpsConfiguration } from "./ups-configuration.js";
 
 export interface UpsDestination {
   addressLine1: string;
@@ -56,8 +56,8 @@ export function aggregateUpsTracking(results: UpsTrackingResult[]): UpsTrackingR
   };
 }
 
-let cachedToken: { value: string; expiresAt: number } | null = null;
-let pendingTokenRequest: Promise<string> | null = null;
+let cachedToken: { value: string; expiresAt: number; configurationKey: string } | null = null;
+let pendingTokenRequest: { configurationKey: string; promise: Promise<string> } | null = null;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -83,12 +83,13 @@ async function requestJson(url: string, init: RequestInit, errorCode: string): P
   return payload;
 }
 
-export function getUpsConfigurationStatus() {
+export async function getUpsConfigurationStatus(configuration?: UpsConfiguration) {
+  const settings = configuration ?? await getUpsConfiguration();
   const missingQuoteConfiguration = [
-    ...(!config.UPS_CLIENT_ID?.trim() ? ["UPS_CLIENT_ID"] : []),
-    ...(!config.UPS_CLIENT_SECRET?.trim() ? ["UPS_CLIENT_SECRET"] : []),
-    ...(!config.UPS_ACCOUNT_NUMBER?.trim() ? ["UPS_ACCOUNT_NUMBER"] : []),
-    ...(!config.UPS_SHIP_FROM_POSTAL_CODE ? ["UPS_SHIP_FROM_POSTAL_CODE"] : []),
+    ...(!settings.clientId ? ["UPS_CLIENT_ID"] : []),
+    ...(!settings.clientSecret ? ["UPS_CLIENT_SECRET"] : []),
+    ...(!settings.accountNumber ? ["UPS_ACCOUNT_NUMBER"] : []),
+    ...(!settings.shipFromPostalCode ? ["UPS_SHIP_FROM_POSTAL_CODE"] : []),
   ];
   const packageConfiguration = [
     "UPS_PACKAGE_LENGTH_CM",
@@ -98,34 +99,37 @@ export function getUpsConfigurationStatus() {
   ];
   const missingLabelConfiguration = [
     ...missingQuoteConfiguration,
-    ...(!config.UPS_SHIP_FROM_NAME ? ["UPS_SHIP_FROM_NAME"] : []),
-    ...(!config.UPS_SHIP_FROM_PHONE ? ["UPS_SHIP_FROM_PHONE"] : []),
-    ...(!config.UPS_SHIP_FROM_ADDRESS_LINE1 ? ["UPS_SHIP_FROM_ADDRESS_LINE1"] : []),
-    ...(!config.UPS_SHIP_FROM_CITY ? ["UPS_SHIP_FROM_CITY"] : []),
-    ...(!config.UPS_SHIP_FROM_STATE ? ["UPS_SHIP_FROM_STATE"] : []),
-    ...packageConfiguration.filter((key) => !process.env[key]?.trim()),
+    ...(!settings.shipFromName ? ["UPS_SHIP_FROM_NAME"] : []),
+    ...(!settings.shipFromPhone ? ["UPS_SHIP_FROM_PHONE"] : []),
+    ...(!settings.shipFromAddressLine1 ? ["UPS_SHIP_FROM_ADDRESS_LINE1"] : []),
+    ...(!settings.shipFromCity ? ["UPS_SHIP_FROM_CITY"] : []),
+    ...(!settings.shipFromState ? ["UPS_SHIP_FROM_STATE"] : []),
+    ...(!settings.packageDimensionsConfigured ? packageConfiguration : []),
   ];
   return {
     quoteReady: missingQuoteConfiguration.length === 0,
     labelReady: missingLabelConfiguration.length === 0,
-    sandbox: new URL(config.UPS_API_BASE_URL).hostname === "wwwcie.ups.com",
+    sandbox: new URL(settings.apiBaseUrl).hostname === "wwwcie.ups.com",
     missingQuoteConfiguration,
     missingLabelConfiguration,
   };
 }
 
-async function getAccessToken() {
+async function getAccessToken(settings: UpsConfiguration) {
   const now = Date.now();
-  if (cachedToken && cachedToken.expiresAt > now + 30_000) return cachedToken.value;
-  if (pendingTokenRequest) return pendingTokenRequest;
-  const clientId = config.UPS_CLIENT_ID?.trim();
-  const clientSecret = config.UPS_CLIENT_SECRET?.trim();
+  const configurationKey = JSON.stringify([settings.apiBaseUrl, settings.clientId, settings.clientSecret]);
+  if (cachedToken && cachedToken.configurationKey === configurationKey && cachedToken.expiresAt > now + 30_000) {
+    return cachedToken.value;
+  }
+  if (pendingTokenRequest?.configurationKey === configurationKey) return pendingTokenRequest.promise;
+  const clientId = settings.clientId.trim();
+  const clientSecret = settings.clientSecret.trim();
   if (!clientId || !clientSecret) {
     throw new HttpError(503, "Faltan las credenciales de UPS en la configuración del servidor.", "UPS_NOT_CONFIGURED");
   }
-  pendingTokenRequest = (async () => {
+  const promise = (async () => {
     const credentials = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
-    const payload = await requestJson(`${config.UPS_API_BASE_URL}/security/v1/oauth/token`, {
+    const payload = await requestJson(`${settings.apiBaseUrl}/security/v1/oauth/token`, {
       method: "POST",
       headers: {
         Authorization: `Basic ${credentials}`,
@@ -138,19 +142,20 @@ async function getAccessToken() {
     if (typeof token !== "string" || !token || !Number.isFinite(expiresIn) || expiresIn <= 0) {
       throw new HttpError(502, "UPS devolvió una respuesta de autenticación inválida.", "UPS_AUTH_FAILED");
     }
-    cachedToken = { value: token, expiresAt: Date.now() + expiresIn * 1000 };
+    cachedToken = { value: token, expiresAt: Date.now() + expiresIn * 1000, configurationKey };
     return token;
   })();
-  const tokenRequest = pendingTokenRequest;
+  const tokenRequest = { configurationKey, promise };
+  pendingTokenRequest = tokenRequest;
   try {
-    return await tokenRequest;
+    return await promise;
   } finally {
     if (pendingTokenRequest === tokenRequest) pendingTokenRequest = null;
   }
 }
 
 export async function validateUpsCredentials() {
-  await getAccessToken();
+  await getAccessToken(await getUpsConfiguration());
 }
 
 function getRates(payload: Record<string, unknown>): UpsRate[] {
@@ -185,13 +190,14 @@ function getRates(payload: Record<string, unknown>): UpsRate[] {
 }
 
 export async function getCheapestUpsRate(destination: UpsDestination, packageCount = 1): Promise<UpsRate> {
-  const accountNumber = config.UPS_ACCOUNT_NUMBER?.trim();
-  const originPostalCode = config.UPS_SHIP_FROM_POSTAL_CODE;
+  const settings = await getUpsConfiguration();
+  const accountNumber = settings.accountNumber.trim();
+  const originPostalCode = settings.shipFromPostalCode;
   if (!accountNumber || !originPostalCode) {
     throw new HttpError(503, "Configura el número de cuenta UPS y el código postal de origen.", "UPS_NOT_CONFIGURED");
   }
 
-  const token = await getAccessToken();
+  const token = await getAccessToken(settings);
   const transactionId = randomUUID();
   const address = {
     AddressLine: [destination.addressLine1, destination.addressLine2].filter(Boolean),
@@ -202,7 +208,7 @@ export async function getCheapestUpsRate(destination: UpsDestination, packageCou
   };
   const origin = {
     PostalCode: originPostalCode,
-    CountryCode: config.UPS_SHIP_FROM_COUNTRY_CODE,
+    CountryCode: settings.shipFromCountryCode,
   };
   const rateRequest = {
     RateRequest: {
@@ -236,20 +242,20 @@ export async function getCheapestUpsRate(destination: UpsDestination, packageCou
           PackagingType: { Code: "02", Description: "Customer Supplied Package" },
           Dimensions: {
             UnitOfMeasurement: { Code: "CM" },
-            Length: String(config.UPS_PACKAGE_LENGTH_CM),
-            Width: String(config.UPS_PACKAGE_WIDTH_CM),
-            Height: String(config.UPS_PACKAGE_HEIGHT_CM),
+            Length: String(settings.packageLengthCm),
+            Width: String(settings.packageWidthCm),
+            Height: String(settings.packageHeightCm),
           },
           PackageWeight: {
             UnitOfMeasurement: { Code: "KGS" },
-            Weight: String(config.UPS_PACKAGE_WEIGHT_KG),
+            Weight: String(settings.packageWeightKg),
           },
         })),
       },
     },
   };
 
-  const payload = await requestJson(`${config.UPS_API_BASE_URL}/api/rating/v2403/Shop`, {
+  const payload = await requestJson(`${settings.apiBaseUrl}/api/rating/v2403/Shop`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -296,15 +302,16 @@ export async function createUpsShipment(
   packageCount: number,
   customerContext: string,
 ): Promise<UpsPurchasedShipment> {
-  const accountNumber = config.UPS_ACCOUNT_NUMBER?.trim();
-  const status = getUpsConfigurationStatus();
+  const settings = await getUpsConfiguration();
+  const accountNumber = settings.accountNumber.trim();
+  const status = await getUpsConfigurationStatus(settings);
   if (!status.labelReady || !accountNumber) {
     throw new HttpError(503, "Completa las credenciales, el origen y las medidas reales del paquete UPS.", "UPS_NOT_CONFIGURED");
   }
   if (!Number.isInteger(packageCount) || packageCount < 1 || packageCount > 30) {
     throw new HttpError(400, "UPS permite crear guías para un máximo de 30 paquetes por trabajo.", "UPS_PACKAGE_COUNT_INVALID");
   }
-  const token = await getAccessToken();
+  const token = await getAccessToken(settings);
   const address = {
     AddressLine: [destination.addressLine1, destination.addressLine2].filter(Boolean),
     City: destination.city,
@@ -313,11 +320,11 @@ export async function createUpsShipment(
     CountryCode: destination.country,
   };
   const originAddress = {
-    AddressLine: [config.UPS_SHIP_FROM_ADDRESS_LINE1, config.UPS_SHIP_FROM_ADDRESS_LINE2].filter(Boolean),
-    City: config.UPS_SHIP_FROM_CITY,
-    StateProvinceCode: config.UPS_SHIP_FROM_STATE,
-    PostalCode: config.UPS_SHIP_FROM_POSTAL_CODE,
-    CountryCode: config.UPS_SHIP_FROM_COUNTRY_CODE,
+    AddressLine: [settings.shipFromAddressLine1, settings.shipFromAddressLine2].filter(Boolean),
+    City: settings.shipFromCity,
+    StateProvinceCode: settings.shipFromState,
+    PostalCode: settings.shipFromPostalCode,
+    CountryCode: settings.shipFromCountryCode,
   };
   const shipmentRequest = {
     ShipmentRequest: {
@@ -328,14 +335,14 @@ export async function createUpsShipment(
       Shipment: {
         Description: "Printly customer order",
         Shipper: {
-          Name: config.UPS_SHIP_FROM_NAME,
-          Phone: { Number: config.UPS_SHIP_FROM_PHONE },
+          Name: settings.shipFromName,
+          Phone: { Number: settings.shipFromPhone },
           ShipperNumber: accountNumber,
           Address: originAddress,
         },
         ShipFrom: {
-          Name: config.UPS_SHIP_FROM_NAME,
-          Phone: { Number: config.UPS_SHIP_FROM_PHONE },
+          Name: settings.shipFromName,
+          Phone: { Number: settings.shipFromPhone },
           Address: originAddress,
         },
         ShipTo: {
@@ -354,13 +361,13 @@ export async function createUpsShipment(
           PackagingType: { Code: "02" },
           Dimensions: {
             UnitOfMeasurement: { Code: "CM" },
-            Length: String(config.UPS_PACKAGE_LENGTH_CM),
-            Width: String(config.UPS_PACKAGE_WIDTH_CM),
-            Height: String(config.UPS_PACKAGE_HEIGHT_CM),
+            Length: String(settings.packageLengthCm),
+            Width: String(settings.packageWidthCm),
+            Height: String(settings.packageHeightCm),
           },
           PackageWeight: {
             UnitOfMeasurement: { Code: "KGS" },
-            Weight: String(config.UPS_PACKAGE_WEIGHT_KG),
+            Weight: String(settings.packageWeightKg),
           },
         })),
       },
@@ -369,7 +376,7 @@ export async function createUpsShipment(
       },
     },
   };
-  const payload = await requestJson(`${config.UPS_API_BASE_URL}/api/shipments/v2409/ship`, {
+  const payload = await requestJson(`${settings.apiBaseUrl}/api/shipments/v2409/ship`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -416,9 +423,10 @@ export function readTrackingResult(payload: Record<string, unknown>): UpsTrackin
 }
 
 export async function getUpsTracking(trackingNumber: string): Promise<UpsTrackingResult> {
-  const token = await getAccessToken();
+  const settings = await getUpsConfiguration();
+  const token = await getAccessToken(settings);
   const payload = await requestJson(
-    `${config.UPS_API_BASE_URL}/api/track/v1/details/${encodeURIComponent(trackingNumber)}?locale=es_MX&returnSignature=false`,
+    `${settings.apiBaseUrl}/api/track/v1/details/${encodeURIComponent(trackingNumber)}?locale=es_MX&returnSignature=false`,
     {
       method: "GET",
       headers: {

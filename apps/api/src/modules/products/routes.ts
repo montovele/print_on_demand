@@ -5,7 +5,14 @@ import { prisma } from "../../database.js";
 import { asyncRoute, assertBody, HttpError, pathParam, requireCsrf } from "../../lib/http.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { isProductTemplateId } from "../designer/templates.js";
-import { getProductPublicationSkipReason } from "./bulk-publication.js";
+import { getProductPublicationSkipReason, storefrontDesignerProductTypes } from "./bulk-publication.js";
+import {
+  customerProductColorCatalogSchema,
+  customerProductColorsSchema,
+  customerDesignerOptionsSchema,
+  mergeCustomerDesignerOptions,
+} from "./customer-designer-options.js";
+import { isCustomerGarmentProductType, isSupportedCustomerGarmentSize } from "./garment-options.js";
 import { validateVariantUpdate } from "./variant-validation.js";
 
 const router = Router();
@@ -44,6 +51,7 @@ const productSchema = z.object({
     side: z.enum(["front", "back"]),
   }).optional(),
   artworkAssetId: z.string().uuid().nullable().optional(),
+  productImageAssetId: z.string().uuid().nullable().optional(),
   variants: z.array(z.object({
     id: z.string().min(1).optional(),
     name: z.string().trim().min(1).max(191),
@@ -74,11 +82,14 @@ function serializeProduct(product: {
   createdAt: Date;
   updatedAt: Date;
   artworkAsset?: { id: string } | null;
+  productImageAsset?: { id: string } | null;
   variants?: Array<{ id: string; sku: string | null; name: string; size: string | null; color: string | null; providerCost: { toNumber(): number }; salePrice: { toNumber(): number }; currency: string }>;
 }) {
   return {
     ...product,
     artworkUrl: product.artworkAsset ? `/designer/assets/${product.artworkAsset.id}` : null,
+    productImageAssetId: product.productImageAsset?.id ?? null,
+    productImageUrl: product.productImageAsset ? `/designer/assets/${product.productImageAsset.id}` : null,
     baseCost: product.baseCost.toNumber(),
     salePrice: product.salePrice.toNumber(),
     variants: product.variants?.map((variant) => ({
@@ -97,7 +108,7 @@ router.get("/", asyncRoute(async (_req, res) => {
       tenantId: res.locals.auth.tenantId,
       status: { not: "archived" },
     },
-    include: { variants: true, artworkAsset: { select: { id: true } } },
+    include: { variants: true, artworkAsset: { select: { id: true } }, productImageAsset: { select: { id: true } } },
     orderBy: { updatedAt: "desc" },
   });
   res.json({
@@ -185,6 +196,13 @@ router.post("/", requireCsrf, requireRole("owner", "admin", "editor"), asyncRout
     });
     if (!artworkAsset) throw new HttpError(404, "El archivo de diseño no existe en esta cuenta.", "ARTWORK_NOT_FOUND");
   }
+  if (body.productImageAssetId) {
+    const productImageAsset = await prisma.productArtworkAsset.findFirst({
+      where: { id: body.productImageAssetId, tenantId: res.locals.auth.tenantId },
+      select: { id: true },
+    });
+    if (!productImageAsset) throw new HttpError(404, "La imagen del producto no existe en esta cuenta.", "PRODUCT_IMAGE_NOT_FOUND");
+  }
   const product = await prisma.product.create({
     data: {
       tenantId: res.locals.auth.tenantId,
@@ -203,6 +221,7 @@ router.post("/", requireCsrf, requireRole("owner", "admin", "editor"), asyncRout
       manufacturingNotes: body.manufacturingNotes ?? null,
       designConfig: body.designConfig ?? Prisma.DbNull,
       artworkAssetId: body.artworkAssetId ?? null,
+      productImageAssetId: body.productImageAssetId ?? null,
       ...(body.variants?.length ? {
         variants: {
           create: body.variants.map((variant) => ({
@@ -217,7 +236,7 @@ router.post("/", requireCsrf, requireRole("owner", "admin", "editor"), asyncRout
         },
       } : {}),
     },
-    include: { variants: true, artworkAsset: { select: { id: true } } },
+    include: { variants: true, artworkAsset: { select: { id: true } }, productImageAsset: { select: { id: true } } },
   });
   res.status(201).json(serializeProduct(product));
 }));
@@ -229,10 +248,180 @@ router.get("/:id", asyncRoute(async (req, res) => {
       tenantId: res.locals.auth.tenantId,
       status: { not: "archived" },
     },
-    include: { variants: true, artworkAsset: { select: { id: true } } },
+    include: { variants: true, artworkAsset: { select: { id: true } }, productImageAsset: { select: { id: true } } },
   });
   if (!product) throw new HttpError(404, "Producto no encontrado.", "PRODUCT_NOT_FOUND");
   res.json(serializeProduct(product));
+}));
+
+router.patch("/:id/customer-designer-options", requireCsrf, requireRole("owner", "admin", "editor"), asyncRoute(async (req, res) => {
+  const body = assertBody(z.object({
+    customerDesignerOptions: customerDesignerOptionsSchema,
+    productColors: customerProductColorsSchema.optional(),
+    productColorCatalog: customerProductColorCatalogSchema.optional(),
+    sizes: z.array(z.string().trim().min(1).max(80)).min(1).max(12).optional(),
+  }).strict().superRefine((config, context) => {
+    if ((config.productColors === undefined) !== (config.sizes === undefined)) {
+      context.addIssue({ code: "custom", message: "Configura colores y tallas al mismo tiempo." });
+    }
+    if (config.sizes && new Set(config.sizes).size !== config.sizes.length) {
+      context.addIssue({ code: "custom", message: "Las tallas no se pueden repetir." });
+    }
+  }), req.body);
+  const product = await prisma.product.findFirst({
+    where: {
+      id: pathParam(req, "id"),
+      tenantId: res.locals.auth.tenantId,
+      status: { not: "archived" },
+    },
+    select: {
+      id: true,
+      name: true,
+      fulfillmentMode: true,
+      productType: true,
+      status: true,
+      designConfig: true,
+      baseCost: true,
+      salePrice: true,
+      currency: true,
+      variants: true,
+    },
+  });
+  if (!product) throw new HttpError(404, "Producto no encontrado.", "PRODUCT_NOT_FOUND");
+  if (
+    product.fulfillmentMode !== "in_house"
+    || !storefrontDesignerProductTypes.some((productType) => productType === product.productType)
+  ) {
+    throw new HttpError(400, "Este producto no es compatible con el diseñador de clientes.", "PRODUCT_NOT_DESIGNABLE");
+  }
+  const configuredColors = body.productColors;
+  const configuredColorCatalog = body.productColorCatalog;
+  const configuredSizes = body.sizes;
+  if (configuredColors !== undefined && configuredSizes !== undefined) {
+    if (!isCustomerGarmentProductType(product.productType)) {
+      throw new HttpError(400, "La configuración de colores y tallas solo está disponible para prendas.", "PRODUCT_NOT_GARMENT");
+    }
+    if (!configuredSizes.every((size) => isSupportedCustomerGarmentSize(
+      product.productType,
+      size,
+      product.variants.map((variant) => variant.size),
+    ))) {
+      throw new HttpError(400, "Selecciona tallas disponibles para esta prenda.", "INVALID_GARMENT_SIZE");
+    }
+    if (configuredColors.length * configuredSizes.length > 100) {
+      throw new HttpError(400, "Un producto puede tener como máximo 100 variantes.", "TOO_MANY_PRODUCT_VARIANTS");
+    }
+  }
+
+  const variants = configuredColors !== undefined && configuredSizes !== undefined
+    ? configuredColors.flatMap((color) => configuredSizes.map((size) => {
+        const existing = product.variants.find((variant) => variant.size === size && variant.color === color.name);
+        const priceReference = existing
+          ?? product.variants.find((variant) => variant.color === color.name && variant.currency === "MXN")
+          ?? product.variants.find((variant) => variant.size === size && variant.currency === "MXN")
+          ?? product.variants.find((variant) => variant.currency === "MXN")
+          ?? product.variants.find((variant) => variant.color === color.name)
+          ?? product.variants.find((variant) => variant.size === size)
+          ?? product.variants[0];
+        return {
+          ...(existing ? { id: existing.id } : {}),
+          name: existing?.name ?? `${product.name} · ${size} · ${color.name}`.slice(0, 191),
+          size,
+          color: color.name,
+          sku: existing?.sku ?? `${product.productType}-${color.name}-${size}`.replace(/[^a-z0-9-]/gi, "-").slice(0, 100),
+          providerCost: existing?.providerCost.toNumber() ?? priceReference?.providerCost.toNumber() ?? product.baseCost.toNumber(),
+          salePrice: existing?.salePrice.toNumber() ?? priceReference?.salePrice.toNumber() ?? product.salePrice.toNumber(),
+          currency: existing?.currency ?? priceReference?.currency ?? product.currency,
+        };
+      }))
+    : undefined;
+
+  if (variants) {
+    const validationError = validateVariantUpdate(variants, new Set(product.variants.map((variant) => variant.id)));
+    if (validationError) {
+      throw new HttpError(400, "La combinación de colores y tallas genera variantes repetidas.", validationError);
+    }
+    if (product.status === "published" && variants.some((variant) => variant.salePrice <= 0 || variant.currency !== "MXN")) {
+      throw new HttpError(400, "Las variantes publicadas deben tener un precio mayor que cero en MXN.", "PRODUCT_PRICE_REQUIRED");
+    }
+  }
+
+  const existingDefaultColor = product.designConfig && typeof product.designConfig === "object" && !Array.isArray(product.designConfig)
+    ? product.designConfig.defaultProductColor
+    : undefined;
+  const defaultProductColor = configuredColors
+    ? configuredColors.find((color) => color.name.toLowerCase() === String(existingDefaultColor ?? "").toLowerCase())?.name
+      ?? configuredColors[0]?.name
+    : undefined;
+  const updated = await prisma.$transaction(async (transaction) => {
+    const designConfig = {
+      ...mergeCustomerDesignerOptions(
+        product.designConfig,
+        body.customerDesignerOptions,
+        configuredColors,
+        configuredColorCatalog,
+      ),
+      ...(defaultProductColor ? { defaultProductColor } : {}),
+    };
+    await transaction.product.update({
+      where: { id: product.id },
+      data: { designConfig },
+    });
+
+    if (variants) {
+      const submittedIds = variants.flatMap((variant) => variant.id ? [variant.id] : []);
+      await transaction.productVariant.deleteMany({
+        where: {
+          productId: product.id,
+          ...(submittedIds.length ? { id: { notIn: submittedIds } } : {}),
+        },
+      });
+      const existingVariants = variants.filter((variant): variant is typeof variant & { id: string } => Boolean(variant.id));
+      const newVariants = variants.flatMap((variant) => variant.id ? [] : [{
+        name: variant.name,
+        size: variant.size,
+        color: variant.color,
+        sku: variant.sku,
+        providerCost: variant.providerCost,
+        salePrice: variant.salePrice,
+        currency: variant.currency,
+        productId: product.id,
+      }]);
+      await Promise.all(existingVariants.map((variant) => transaction.productVariant.update({
+        where: { id: variant.id },
+        data: {
+          name: variant.name,
+          size: variant.size,
+          color: variant.color,
+          sku: variant.sku,
+          providerCost: variant.providerCost,
+          salePrice: variant.salePrice,
+          currency: variant.currency,
+        },
+      })));
+      if (newVariants.length) await transaction.productVariant.createMany({ data: newVariants });
+    }
+
+    return transaction.product.findUniqueOrThrow({
+      where: { id: product.id },
+      select: { updatedAt: true, variants: true },
+    });
+  });
+  res.json({
+    customerDesignerOptions: body.customerDesignerOptions,
+    ...(configuredColors ? {
+      productColorOptions: configuredColors,
+      productColorCatalog: configuredColorCatalog ?? [],
+      defaultProductColor,
+      sizes: configuredSizes,
+      variants: updated.variants.map((variant) => ({
+        ...variant,
+        providerCost: variant.providerCost.toNumber(),
+        salePrice: variant.salePrice.toNumber(),
+      })),
+    } : {}),
+    updatedAt: updated.updatedAt,
+  });
 }));
 
 router.patch("/:id", requireCsrf, requireRole("owner", "admin", "editor"), asyncRoute(async (req, res) => {
@@ -304,6 +493,13 @@ router.patch("/:id", requireCsrf, requireRole("owner", "admin", "editor"), async
     });
     if (!artworkAsset) throw new HttpError(404, "El archivo de diseño no existe en esta cuenta.", "ARTWORK_NOT_FOUND");
   }
+  if (body.productImageAssetId) {
+    const productImageAsset = await prisma.productArtworkAsset.findFirst({
+      where: { id: body.productImageAssetId, tenantId: res.locals.auth.tenantId },
+      select: { id: true },
+    });
+    if (!productImageAsset) throw new HttpError(404, "La imagen del producto no existe en esta cuenta.", "PRODUCT_IMAGE_NOT_FOUND");
+  }
   if (
     (body.fulfillmentMode ?? existing.fulfillmentMode) === "printful"
     && !(body.externalProductId ?? existing.externalProductId)
@@ -343,6 +539,11 @@ router.patch("/:id", requireCsrf, requireRole("owner", "admin", "editor"), async
   if (body.artworkAssetId !== undefined) {
     data.artworkAsset = body.artworkAssetId
       ? { connect: { id: body.artworkAssetId } }
+      : { disconnect: true };
+  }
+  if (body.productImageAssetId !== undefined) {
+    data.productImageAsset = body.productImageAssetId
+      ? { connect: { id: body.productImageAssetId } }
       : { disconnect: true };
   }
   const product = await prisma.$transaction(async (transaction) => {
@@ -389,7 +590,7 @@ router.patch("/:id", requireCsrf, requireRole("owner", "admin", "editor"), async
     }
     return transaction.product.findUniqueOrThrow({
       where: { id: existing.id },
-      include: { variants: true, artworkAsset: { select: { id: true } } },
+      include: { variants: true, artworkAsset: { select: { id: true } }, productImageAsset: { select: { id: true } } },
     });
   });
   res.json(serializeProduct(product));

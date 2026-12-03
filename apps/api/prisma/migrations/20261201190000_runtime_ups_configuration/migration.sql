@@ -1,0 +1,21 @@
+CREATE TABLE `UpsConfiguration` (
+    `id` VARCHAR(32) NOT NULL,
+    `encryptedClientId` TEXT NULL,
+    `encryptedClientSecret` TEXT NULL,
+    `encryptedAccountNumber` TEXT NULL,
+    `apiBaseUrl` VARCHAR(500) NULL,
+    `shipFromName` VARCHAR(160) NULL,
+    `shipFromPhone` VARCHAR(30) NULL,
+    `shipFromAddressLine1` VARCHAR(191) NULL,
+    `shipFromAddressLine2` VARCHAR(191) NULL,
+    `shipFromCity` VARCHAR(120) NULL,
+    `shipFromState` VARCHAR(120) NULL,
+    `shipFromPostalCode` VARCHAR(5) NULL,
+    `shipFromCountryCode` CHAR(2) NULL,
+    `packageLengthCm` DOUBLE NULL,
+    `packageWidthCm` DOUBLE NULL,
+    `packageHeightCm` DOUBLE NULL,
+    `packageWeightKg` DOUBLE NULL,
+    `updatedAt` DATETIME(3) NOT NULL,
+    PRIMARY KEY (`id`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;

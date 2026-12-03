@@ -561,7 +561,7 @@ router.post("/orders/:id/ups-label", requireCsrf, requireRole("owner", "admin", 
   if (packageCount < 1 || packageCount > 30) {
     throw new HttpError(400, "UPS permite crear guías para un máximo de 30 paquetes por pedido.", "UPS_PACKAGE_COUNT_INVALID");
   }
-  const upsStatus = getUpsConfigurationStatus();
+  const upsStatus = await getUpsConfigurationStatus();
   if (!upsStatus.labelReady) {
     throw new HttpError(503, "UPS aún no está listo. Completa las variables de configuración que faltan en el servidor.", "UPS_NOT_CONFIGURED");
   }

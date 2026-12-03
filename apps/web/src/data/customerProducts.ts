@@ -29,7 +29,7 @@ export const defaultCustomerProduct: CustomerProduct = {
   kind: "tee",
   price: 349,
   color: "#e7c7ad",
-  category: "Ropa",
+  category: "Camisas",
   variantLabel: "TALLA",
   variants: ["XS", "S", "M", "L", "XL", "XXL"],
   colors: apparelColors,
@@ -107,6 +107,10 @@ export const customerProducts: CustomerProduct[] = [
     colors: [{ name: "Papel natural", value: "#edc9b4" }],
   },
 ];
+
+export function isCustomerApparelProduct(product: Pick<CustomerProduct, "kind">) {
+  return ["tee", "hoodie", "socks"].includes(product.kind);
+}
 
 const additionalCustomerProducts: CustomerProduct[] = [
   {
@@ -210,7 +214,8 @@ const additionalCustomerProducts: CustomerProduct[] = [
   },
 ];
 
+export const customerProductTemplates = [...customerProducts, ...additionalCustomerProducts];
+
 export function getCustomerProductTemplate(templateId: string) {
-  return customerProducts.find((product) => product.templateId === templateId)
-    ?? additionalCustomerProducts.find((product) => product.templateId === templateId);
+  return customerProductTemplates.find((product) => product.templateId === templateId);
 }

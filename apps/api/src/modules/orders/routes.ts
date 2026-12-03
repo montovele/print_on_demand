@@ -12,7 +12,6 @@ const orderInclude = {
   items: {
     include: {
       artworkAsset: { select: { id: true } },
-      product: { select: { artworkAsset: { select: { id: true } } } },
     },
   },
   customer: { select: { id: true, name: true, email: true } },
@@ -98,16 +97,12 @@ function serializeOrder(order: OrderWithDetails) {
       };
     }),
     items: items.map((item) => {
-      const { unitProviderCost, product, artworkAsset, ...itemFields } = item;
+      const { unitProviderCost, artworkAsset, ...itemFields } = item;
       return {
         ...itemFields,
         unitProviderCost: unitProviderCost?.toNumber() ?? null,
         unitSalePrice: item.unitSalePrice.toNumber(),
-        artworkUrl: artworkAsset
-          ? `/designer/assets/${artworkAsset.id}`
-          : product?.artworkAsset
-            ? `/designer/assets/${product.artworkAsset.id}`
-            : null,
+        artworkUrl: artworkAsset ? `/designer/assets/${artworkAsset.id}` : null,
         artworkSides: getOrderArtworkSideUrls(item.designConfig),
       };
     }),

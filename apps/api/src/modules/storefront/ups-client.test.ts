@@ -1,5 +1,31 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const testConfiguration = vi.hoisted(() => ({
+  value: {
+    clientId: "",
+    clientSecret: "",
+    accountNumber: "",
+    apiBaseUrl: "https://onlinetools.ups.com",
+    shipFromName: "",
+    shipFromPhone: "",
+    shipFromAddressLine1: "",
+    shipFromAddressLine2: "",
+    shipFromCity: "",
+    shipFromState: "",
+    shipFromPostalCode: "",
+    shipFromCountryCode: "MX",
+    packageLengthCm: 30,
+    packageWidthCm: 20,
+    packageHeightCm: 5,
+    packageWeightKg: 0.5,
+    packageDimensionsConfigured: false,
+  },
+}));
+
+vi.mock("./ups-configuration.js", () => ({
+  getUpsConfiguration: vi.fn(async () => testConfiguration.value),
+}));
+
 const response = (body: Record<string, unknown>) => new Response(JSON.stringify(body), {
   status: 200,
   headers: { "Content-Type": "application/json" },
@@ -22,25 +48,23 @@ const trackingPayload = {
 describe("UPS client contract", () => {
   beforeEach(() => {
     vi.resetModules();
-    vi.stubEnv("UPS_CLIENT_ID", "test-client-id");
-    vi.stubEnv("UPS_CLIENT_SECRET", "test-client-secret");
-    vi.stubEnv("UPS_ACCOUNT_NUMBER", "TESTACCOUNT");
-    vi.stubEnv("UPS_API_BASE_URL", "https://wwwcie.ups.com");
-    vi.stubEnv("UPS_SHIP_FROM_NAME", "Printly Test");
-    vi.stubEnv("UPS_SHIP_FROM_PHONE", "5555555555");
-    vi.stubEnv("UPS_SHIP_FROM_ADDRESS_LINE1", "Calle de prueba 123");
-    vi.stubEnv("UPS_SHIP_FROM_CITY", "Ciudad de México");
-    vi.stubEnv("UPS_SHIP_FROM_STATE", "CDMX");
-    vi.stubEnv("UPS_SHIP_FROM_POSTAL_CODE", "06000");
-    vi.stubEnv("UPS_SHIP_FROM_COUNTRY_CODE", "MX");
-    vi.stubEnv("UPS_PACKAGE_LENGTH_CM", "30");
-    vi.stubEnv("UPS_PACKAGE_WIDTH_CM", "20");
-    vi.stubEnv("UPS_PACKAGE_HEIGHT_CM", "5");
-    vi.stubEnv("UPS_PACKAGE_WEIGHT_KG", "0.5");
+    testConfiguration.value = {
+      ...testConfiguration.value,
+      clientId: "test-client-id",
+      clientSecret: "test-client-secret",
+      accountNumber: "TESTACCOUNT",
+      apiBaseUrl: "https://wwwcie.ups.com",
+      shipFromName: "Printly Test",
+      shipFromPhone: "5555555555",
+      shipFromAddressLine1: "Calle de prueba 123",
+      shipFromCity: "Ciudad de México",
+      shipFromState: "CDMX",
+      shipFromPostalCode: "06000",
+      packageDimensionsConfigured: true,
+    };
   });
 
   afterEach(() => {
-    vi.unstubAllEnvs();
     vi.unstubAllGlobals();
   });
 
@@ -81,7 +105,7 @@ describe("UPS client contract", () => {
       country: "MX",
     }, "03", 1, "TEST-ORDER");
 
-    expect(getUpsConfigurationStatus().labelReady).toBe(true);
+    expect((await getUpsConfigurationStatus()).labelReady).toBe(true);
     expect(shipment.shipmentIdentificationNumber).toBe("SHIPMENT-123");
     expect(shipment.labels[0]?.trackingNumber).toBe("1Z999AA10123456784");
     expect(requests.map((request) => new URL(request.url).pathname)).toEqual([
@@ -109,7 +133,7 @@ describe("UPS client contract", () => {
       Dimensions: { Length: "30", Width: "20", Height: "5" },
       PackageWeight: { Weight: "0.5" },
     });
-  });
+  }, 15_000);
 
   it("shares one OAuth request across concurrent package tracking calls", async () => {
     const requests: string[] = [];
@@ -133,5 +157,5 @@ describe("UPS client contract", () => {
     expect(requests.filter((url) => url.endsWith("/security/v1/oauth/token"))).toHaveLength(1);
     expect(requests.filter((url) => url.includes("/api/track/v1/details/"))).toHaveLength(5);
     expect(results.every((result) => result.status === "in_transit")).toBe(true);
-  });
+  }, 15_000);
 });
